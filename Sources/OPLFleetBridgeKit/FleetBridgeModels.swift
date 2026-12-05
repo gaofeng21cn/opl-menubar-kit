@@ -115,7 +115,7 @@ public enum FleetBridgeTab: String, Codable, CaseIterable, Identifiable, Sendabl
     public var systemImage: String {
         switch self {
         case .fuel: return "waveform.path.ecg"
-        case .link: return "iphone.and.arrow.forward"
+        case .link: return "iphone"
         case .fleet: return "server.rack"
         }
     }
@@ -214,6 +214,25 @@ public struct FleetBridgeNodeItem: Codable, Equatable, Identifiable, Sendable {
         case "cloud": return "云端"
         default: return site
         }
+    }
+
+    public var deviceSymbolName: String {
+        let description = [displayName, nodeId, hardwareSummary ?? ""].joined(separator: " ").lowercased()
+        if site?.lowercased() == "cloud" || description.contains("cloud") || description.contains("云主机") { return "cloud" }
+        if description.contains("mac mini") || description.contains("macmini") || description.contains("mac-mini") { return "macmini" }
+        if description.contains("macbook") { return "laptopcomputer" }
+        if description.contains("imac") { return "desktopcomputer" }
+        if ["windows", "wsl", "rtx", "gpu", "nuc", "workstation", "工作站"].contains(where: description.contains) { return "cpu" }
+        return "server.rack"
+    }
+
+    public var isController: Bool {
+        guard let raw = hardwareSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return false
+        }
+        return raw.components(separatedBy: "·")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .contains("controller")
     }
 
     public var humanHardwareSummary: String? {
@@ -371,6 +390,9 @@ public struct FleetBridgeDispatchItem: Codable, Equatable, Identifiable, Sendabl
 
     /// Human-readable intent headline derived from raw CLI invocation so users immediately grasp what ran.
     public var humanIntentTitle: String {
+        if let transport = remoteTransport {
+            return "\(transport.title) · \(transport.host)"
+        }
         if isRoutineConnectivityProbe {
             return "节点连通性探测"
         }
@@ -407,13 +429,81 @@ public struct FleetBridgeDispatchItem: Codable, Equatable, Identifiable, Sendabl
     }
 
     public var cleanedCommandPreview: String {
+        remoteTransport?.preview ?? unwrappedCommand
+    }
+
+    private var unwrappedCommand: String {
         var s = commandSummary.trimmingCharacters(in: .whitespacesAndNewlines)
         for prefix in ["/bin/zsh -lc ", "/bin/bash -lc ", "zsh -lc ", "bash -lc "] {
             if s.hasPrefix(prefix) {
-                s = String(s.dropFirst(prefix.count)).trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+                s = String(s.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+                if let quote = s.first, (quote == "'" || quote == "\""), s.last == quote {
+                    s = String(s.dropFirst().dropLast())
+                }
             }
         }
         return s
+    }
+
+    private var remoteTransport: (title: String, host: String, preview: String)? {
+        // Match shell words while retaining their spelling for display. This parser never executes the command.
+        let command = unwrappedCommand
+        let pattern = #"(?:[^\s'"\\]+|\\.|"[^"]*"|'[^']*')+"#
+        guard let expression = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let words = expression.matches(in: command, range: NSRange(command.startIndex..., in: command))
+            .compactMap { Range($0.range, in: command).map { String(command[$0]) } }
+        guard let executable = words.first?.split(separator: "/").last else { return nil }
+        let ssh = executable == "ssh"
+        guard ssh || executable == "rsync" else { return nil }
+        let bindingFlags: Set<String> = ssh
+            ? ["-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w"]
+            : ["-e", "-f", "-T", "-B", "-M", "--rsh", "--exclude", "--include", "--exclude-from", "--include-from", "--filter", "--files-from", "--rsync-path", "--timeout", "--port", "--bwlimit", "--log-file", "--chmod", "--chown", "--out-format"]
+        var index = 1
+        var operands: [String] = []
+        var parsingOptions = true
+        while index < words.count {
+            let word = words[index]
+            index += 1
+            if parsingOptions && word == "--" {
+                parsingOptions = false
+            } else if parsingOptions && word.hasPrefix("-") && word != "-" {
+                let needsValue = bindingFlags.contains(word) || (!ssh && !word.hasPrefix("--") && word.dropFirst().last.map { bindingFlags.contains("-" + String($0)) } == true)
+                if needsValue { index += 1 }
+            } else if ssh {
+                let host = Self.transportHost(word)
+                guard !host.isEmpty else { return nil }
+                let action = Array(words.dropFirst(index))
+                let preview = action.count == 1 ? Self.unquote(action[0]) : action.joined(separator: " ")
+                return ("SSH 远端执行", host, preview)
+            } else {
+                operands.append(word)
+            }
+        }
+        guard operands.count >= 2 else { return nil }
+        for (position, operand) in operands.enumerated() {
+            let value = Self.unquote(operand)
+            let separator = value.hasPrefix("[") || value.contains("@[")
+                ? value.range(of: "]:").map { value.index(after: $0.lowerBound) }
+                : value.firstIndex(of: ":")
+            guard let separator, !value[..<separator].contains("/") else { continue }
+            let host = Self.transportHost(String(value[..<separator]))
+            let path = value[value.index(after: separator)...]
+            guard !host.isEmpty else { continue }
+            var paths = operands
+            paths[position] = String(path.hasPrefix(":") ? path.dropFirst() : path)
+            return ("文件同步", host, paths.joined(separator: " → "))
+        }
+        return nil
+    }
+
+    private static func unquote(_ word: String) -> String {
+        guard let quote = word.first, (quote == "'" || quote == "\""), word.last == quote else { return word }
+        return String(word.dropFirst().dropLast())
+    }
+
+    private static func transportHost(_ word: String) -> String {
+        let host = unquote(word).split(separator: "@", maxSplits: 1).last.map(String.init) ?? ""
+        return host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
     }
 
     public func targetDisplayName(using nodes: [FleetBridgeNodeItem]) -> String {
@@ -571,6 +661,22 @@ public struct FuelWindowGauge: Codable, Equatable, Sendable {
     }
 }
 
+enum FleetBridgeDisplayFormat {
+    static func money(_ amount: Double, currency: String = "USD") -> String {
+        let locale = Locale(identifier: "en_US")
+        let symbol = currency.uppercased() == "CNY" ? "¥" : "$"
+        return symbol + amount.formatted(.number.precision(.fractionLength(2)).locale(locale))
+    }
+
+    static func tokens(_ count: Int64) -> String {
+        let value = Double(count)
+        for (scale, suffix) in [(1e9, "B"), (1e6, "M"), (1e3, "k")] where abs(value) >= scale {
+            return String(format: "%.1f%@ tok", locale: Locale(identifier: "en_US_POSIX"), value / scale, suffix)
+        }
+        return "\(count) tok"
+    }
+}
+
 public struct GatewayGroupQuotaItem: Codable, Equatable, Identifiable, Sendable {
     public var id: String { groupSlug }
     public var groupSlug: String
@@ -608,6 +714,22 @@ public struct GatewayAgentRoutingItem: Codable, Equatable, Identifiable, Sendabl
     public var gatewayActive: Bool
     public var routingTitle: String
 
+    var routingBadgeTitle: String {
+        guard installed else { return "未安装" }
+        guard gatewayActive else { return "直连本地" }
+        switch targetId.lowercased() {
+        case "codex": return "codex 组"
+        case "agy", "antigravity": return "gemini 组"
+        case "claude", "claude-code": return "claude 组"
+        default: return "已托管"
+        }
+    }
+
+    static func displayOrder(_ targets: [Self]) -> [Self] {
+        let ranks = ["codex": 0, "agy": 1, "antigravity": 1, "claude": 2, "claude-code": 2]
+        return targets.sorted { (ranks[$0.targetId.lowercased()] ?? 3) < (ranks[$1.targetId.lowercased()] ?? 3) }
+    }
+
     public init(
         targetId: String,
         displayName: String,
@@ -635,6 +757,27 @@ public struct ProviderFuelItem: Codable, Equatable, Identifiable, Sendable {
     public var tokensPerSecond: Double?
     public var activeSessions: Int
     public var backupSubscriptionAvailable: Bool
+
+    var isActive: Bool { (tokensPerSecond ?? 0) > 0 || activeSessions > 0 }
+
+    static func displayOrder(_ providers: [Self]) -> [Self] {
+        providers.sorted { lhs, rhs in
+            let lhsRate = max(0, lhs.tokensPerSecond ?? 0)
+            let rhsRate = max(0, rhs.tokensPerSecond ?? 0)
+            if lhsRate != rhsRate { return lhsRate > rhsRate }
+            return displayRank(lhs.providerId) < displayRank(rhs.providerId)
+        }
+    }
+
+    private static func displayRank(_ id: String) -> Int {
+        switch id.lowercased() {
+        case "codex": return 0
+        case "antigravity", "agy": return 1
+        case "gemini_app", "gemini-app", "gemini": return 2
+        case "claude", "claude-code": return 3
+        default: return 4
+        }
+    }
 
     public init(
         providerId: String,
@@ -735,8 +878,7 @@ public struct FleetGatewaySlotPayload: Codable, Equatable, Sendable {
 
     public var formattedBalance: String? {
         guard let balanceAmount else { return nil }
-        let sym = balanceCurrency.uppercased() == "CNY" ? "¥" : "$"
-        return String(format: "%@%.2f", sym, balanceAmount)
+        return FleetBridgeDisplayFormat.money(balanceAmount, currency: balanceCurrency)
     }
 }
 
@@ -947,6 +1089,13 @@ public struct LinkHarnessItem: Codable, Equatable, Identifiable, Sendable {
     public var isEnabled: Bool
     public var isReadOnly: Bool
     public var statusLabel: String
+
+    static func displayOrder(_ harnesses: [Self]) -> [Self] {
+        harnesses.sorted { lhs, rhs in
+            if lhs.isEnabled != rhs.isEnabled { return lhs.isEnabled }
+            return lhs.online && !rhs.online
+        }
+    }
 
     public init(
         id: String,

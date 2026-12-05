@@ -391,7 +391,11 @@ public struct OPLMenuBarCollapsibleSection<Content: View>: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                isExpanded.toggle()
+                if #available(macOS 14, *) {
+                    withAnimation(.snappy(duration: 0.16)) { isExpanded.toggle() }
+                } else {
+                    withAnimation(.easeOut(duration: 0.16)) { isExpanded.toggle() }
+                }
             } label: {
                 HStack(spacing: 8) {
                     Label(title, systemImage: systemImage)

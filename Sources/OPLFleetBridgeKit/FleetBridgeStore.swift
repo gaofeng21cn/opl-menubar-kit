@@ -77,7 +77,7 @@ public struct FleetBridgeBus: Sendable {
         return "\(name.prefix(2))***@\(domain)"
     }
 
-    private func ensurePrivateDirectory(_ dir: URL) throws {
+    fileprivate func ensurePrivateDirectory(_ dir: URL) throws {
         let fm = FileManager.default
         if !fm.fileExists(atPath: dir.path) {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -280,6 +280,11 @@ public struct FleetBridgeBus: Sendable {
         try FileManager.default.moveItem(at: tempURL, to: targetURL)
     }
 
+    public func hasPendingActions(for slotId: FleetBridgeSlotID) -> Bool {
+        let names = try? FileManager.default.contentsOfDirectory(atPath: actionsDirectoryURL.path)
+        return names?.contains { $0.hasPrefix("\(slotId.rawValue)-") && $0.hasSuffix(".json") } == true
+    }
+
     public func drainActions(for slotId: FleetBridgeSlotID, maxAgeSeconds: TimeInterval = 60) -> [FleetBridgeActionCommand] {
         let fm = FileManager.default
         guard let entries = try? fm.contentsOfDirectory(at: actionsDirectoryURL, includingPropertiesForKeys: nil) else {
@@ -295,8 +300,10 @@ public struct FleetBridgeBus: Sendable {
             let name = url.lastPathComponent
             if name.hasPrefix(".") { continue }
             guard name.hasPrefix(prefix), name.hasSuffix(".json") else { continue }
-            defer { try? fm.removeItem(at: url) }
-            if let data = try? Data(contentsOf: url),
+            let data = try? Data(contentsOf: url)
+            // Only the reader that removes the queue entry can execute it.
+            guard (try? fm.removeItem(at: url)) != nil else { continue }
+            if let data,
                let cmd = try? decoder.decode(FleetBridgeActionCommand.self, from: data),
                now.timeIntervalSince(cmd.createdAt) <= maxAgeSeconds {
                 commands.append(cmd)
@@ -307,6 +314,59 @@ public struct FleetBridgeBus: Sendable {
 }
 
 // MARK: - Deterministic Single-Icon Election & Strip Summary
+
+/// Observes the directories because bus writers replace JSON files atomically.
+@MainActor
+public final class FleetBridgeDirectoryWatcher {
+    private var sources: [DispatchSourceFileSystemObject] = []
+    private var pending: DispatchWorkItem?
+    private let onChange: @MainActor () -> Void
+
+    public init(bus: FleetBridgeBus = FleetBridgeBus(), onChange: @escaping @MainActor () -> Void) {
+        self.onChange = onChange
+        for directory in [bus.baseDirectoryURL, bus.slotsDirectoryURL, bus.actionsDirectoryURL] {
+            try? bus.ensurePrivateDirectory(directory)
+            let descriptor = open(directory.path, O_EVTONLY | O_CLOEXEC)
+            guard descriptor >= 0 else { continue }
+            let source = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: descriptor,
+                eventMask: [.write, .rename, .delete],
+                queue: .main
+            )
+            source.setCancelHandler { close(descriptor) }
+            source.setEventHandler { [weak self] in
+                MainActor.assumeIsolated { self?.scheduleChange() }
+            }
+            sources.append(source)
+            source.resume()
+        }
+    }
+
+    private func scheduleChange() {
+        guard !sources.isEmpty else { return }
+        pending?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.pending = nil
+                self?.onChange()
+            }
+        }
+        pending = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(45), execute: work)
+    }
+
+    public func stop() {
+        pending?.cancel()
+        pending = nil
+        sources.forEach { $0.cancel() }
+        sources.removeAll()
+    }
+
+    deinit {
+        pending?.cancel()
+        sources.forEach { $0.cancel() }
+    }
+}
 
 public struct FleetBridgeState: Equatable, Sendable {
     public let selfSlot: FleetBridgeSlotID

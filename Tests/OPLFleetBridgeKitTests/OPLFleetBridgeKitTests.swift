@@ -156,12 +156,12 @@ final class OPLFleetBridgeKitTests: XCTestCase {
         let payload = FleetHostSlotPayload(
             daemonAlive: true,
             nodes: [
-                FleetBridgeNodeItem(nodeId: "ws", displayName: "Windows 工作站", liveState: .sleepingWakeable, wakeCapable: true, isLocal: false, priority: 850),
-                FleetBridgeNodeItem(nodeId: "mbp-i9", displayName: "2019 Intel MacBook Pro", liveState: .readyLan, isLocal: false, priority: 700),
-                FleetBridgeNodeItem(nodeId: "nuc", displayName: "Windows NUC", liveState: .sleepingWakeable, wakeCapable: true, isLocal: false, priority: 550),
-                FleetBridgeNodeItem(nodeId: "mini", displayName: "主控 M5 Pro Mac mini", liveState: .readyLan, isLocal: true, priority: 400),
+                FleetBridgeNodeItem(nodeId: "ws", displayName: "RTX 4090 工作站", liveState: .sleepingWakeable, hardwareSummary: "development · windows · wsl · gpu", wakeCapable: true, isLocal: false, priority: 850),
+                FleetBridgeNodeItem(nodeId: "mbp-i9", displayName: "Intel i9 MacBook Pro", liveState: .readyLan, hardwareSummary: "development · macos · intel", isLocal: false, priority: 700),
+                FleetBridgeNodeItem(nodeId: "nuc", displayName: "RTX 3090 NUC", liveState: .sleepingWakeable, hardwareSummary: "development · windows · wsl · gpu", wakeCapable: true, isLocal: false, priority: 550),
+                FleetBridgeNodeItem(nodeId: "mini", displayName: "M5 Pro Mac mini", liveState: .readyLan, hardwareSummary: "controller · development · macos · apple-silicon", isLocal: true, priority: 400),
                 FleetBridgeNodeItem(nodeId: "m4max", displayName: "M4 Max MacBook Pro", liveState: .readyTailscale, isLocal: false, priority: 350),
-                FleetBridgeNodeItem(nodeId: "imac", displayName: "iMac", liveState: .offline, isLocal: false, priority: 200),
+                FleetBridgeNodeItem(nodeId: "imac", displayName: "Intel iMac", liveState: .offline, isLocal: false, priority: 200),
                 FleetBridgeNodeItem(nodeId: "m1max", displayName: "M1 Max MacBook Pro", liveState: .readyTailscale, isLocal: false, priority: 180),
                 FleetBridgeNodeItem(nodeId: "mba-m2", displayName: "M2 MacBook Air", liveState: .offline, isLocal: false, priority: 100)
             ]
@@ -169,12 +169,18 @@ final class OPLFleetBridgeKitTests: XCTestCase {
 
         XCTAssertEqual(payload.sortedOnlineNodes.map(\.nodeId), ["mini", "mbp-i9", "m4max", "m1max"])
         XCTAssertEqual(payload.sortedInactiveNodes.map(\.nodeId), ["ws", "nuc", "imac", "mba-m2"])
+        let mini = payload.sortedOnlineNodes.first
+        XCTAssertEqual(mini?.isController, true)
+        XCTAssertEqual(mini?.humanHardwareSummary, "macOS · Apple Silicon")
+        let mbpI9 = payload.sortedOnlineNodes.dropFirst().first
+        XCTAssertEqual(mbpI9?.isController, false)
+        XCTAssertEqual(mbpI9?.displayName, "Intel i9 MacBook Pro")
     }
 
     func testDispatchVisualAnchorsAndProbeClassification() {
         let nodes = [
-            FleetBridgeNodeItem(nodeId: "gaofeng-mini-m5pro", displayName: "主控 M5 Pro Mac mini", liveState: .readyLan, isLocal: true, priority: 400),
-            FleetBridgeNodeItem(nodeId: "gaofeng-workstation", displayName: "Windows 工作站", liveState: .readyLan, isLocal: false, priority: 850)
+            FleetBridgeNodeItem(nodeId: "gaofeng-mini-m5pro", displayName: "M5 Pro Mac mini", liveState: .readyLan, hardwareSummary: "controller · development · macos · apple-silicon", isLocal: true, priority: 400),
+            FleetBridgeNodeItem(nodeId: "gaofeng-workstation", displayName: "RTX 4090 工作站", liveState: .readyLan, isLocal: false, priority: 850)
         ]
 
         let probe = FleetBridgeDispatchItem(
@@ -190,7 +196,7 @@ final class OPLFleetBridgeKitTests: XCTestCase {
         )
         XCTAssertTrue(probe.isRoutineConnectivityProbe)
         XCTAssertNil(probe.cleanProjectContext)
-        XCTAssertEqual(probe.targetDisplayName(using: nodes), "本机 · 主控 M5 Pro Mac mini")
+        XCTAssertEqual(probe.targetDisplayName(using: nodes), "本机 · M5 Pro Mac mini")
 
         let job = FleetBridgeDispatchItem(
             runId: "rc-job-2",
@@ -207,7 +213,7 @@ final class OPLFleetBridgeKitTests: XCTestCase {
         XCTAssertEqual(job.carrierBadgeTitle, "Codex")
         XCTAssertEqual(job.cleanProjectContext, "med-autocast")
         XCTAssertEqual(job.humanIntentTitle, "运行测试验证")
-        XCTAssertEqual(job.targetDisplayName(using: nodes), "Windows 工作站")
+        XCTAssertEqual(job.targetDisplayName(using: nodes), "RTX 4090 工作站")
         XCTAssertEqual(job.humanRouteChannelLabel, "异地组网")
     }
 
@@ -239,5 +245,110 @@ final class OPLFleetBridgeKitTests: XCTestCase {
         let linkActions = bus.drainActions(for: .link)
         XCTAssertEqual(linkActions.count, 1)
         XCTAssertEqual(linkActions.first?.action, "open_opl_app")
+    }
+}
+
+extension OPLFleetBridgeKitTests {
+    func testDisplayFormattingAndProviderOrder() {
+        XCTAssertEqual(FleetBridgeDisplayFormat.money(48_019.28), "$48,019.28")
+        XCTAssertEqual(FleetBridgeDisplayFormat.money(54.91, currency: "CNY"), "¥54.91")
+        XCTAssertEqual(FleetBridgeDisplayFormat.tokens(302_541_933), "302.5M tok")
+        XCTAssertEqual(FleetBridgeDisplayFormat.tokens(0), "0 tok")
+
+        let providers = [
+            ProviderFuelItem(providerId: "claude", displayName: "Claude", billingMode: .officialSubscription, activeSessions: 1),
+            ProviderFuelItem(providerId: "gemini_app", displayName: "Gemini App", billingMode: .officialSubscription),
+            ProviderFuelItem(providerId: "codex", displayName: "Codex", billingMode: .officialSubscription, tokensPerSecond: 2_300),
+            ProviderFuelItem(providerId: "agy", displayName: "Antigravity", billingMode: .officialSubscription, tokensPerSecond: 4_000),
+        ]
+        XCTAssertEqual(ProviderFuelItem.displayOrder(providers).map(\.providerId), ["agy", "codex", "gemini_app", "claude"])
+
+        let harnesses = [
+            LinkHarnessItem(id: "claude", harnessIds: ["claude"], name: "Claude", online: false, isEnabled: false, isReadOnly: false, statusLabel: ""),
+            LinkHarnessItem(id: "agy", harnessIds: ["agy"], name: "Antigravity", online: false, isEnabled: true, isReadOnly: false, statusLabel: ""),
+            LinkHarnessItem(id: "codex", harnessIds: ["codex"], name: "Codex", online: true, isEnabled: true, isReadOnly: false, statusLabel: ""),
+        ]
+        XCTAssertEqual(LinkHarnessItem.displayOrder(harnesses).map(\.id), ["codex", "agy", "claude"])
+
+        let targets = ["dsh", "claude", "agy", "codex"].map {
+            GatewayAgentRoutingItem(targetId: $0, displayName: $0, installed: true, gatewayActive: true, routingTitle: "")
+        }
+        XCTAssertEqual(GatewayAgentRoutingItem.displayOrder(targets).map(\.routingBadgeTitle), ["codex 组", "gemini 组", "claude 组", "已托管"])
+    }
+
+    func testDeviceSymbols() {
+        for (device, symbol) in [
+            ("Mac mini M5", "macmini"), ("MacBook Pro", "laptopcomputer"), ("iMac", "desktopcomputer"),
+            ("Intel NUC", "cpu"), ("Windows 工作站", "cpu"), ("RTX 4090", "cpu"),
+            ("WSL2", "cpu"), ("GPU 节点", "cpu"), ("云主机", "cloud"), ("Linux", "server.rack"),
+        ] {
+            let node = FleetBridgeNodeItem(nodeId: "node", displayName: device, liveState: .offline)
+            XCTAssertEqual(node.deviceSymbolName, symbol)
+        }
+    }
+
+    func testRemoteTransportIntentAndPreview() {
+        func record(_ command: String) -> FleetBridgeDispatchItem {
+            FleetBridgeDispatchItem(runId: "test", executedOn: "local", commandSummary: command, status: .completed, startedAt: "")
+        }
+        let ssh = record(#"/bin/zsh -lc 'ssh -o BatchMode=yes -o ConnectTimeout=10 -p 2222 user@studio "cd repo && swift test"'"#)
+        XCTAssertEqual(ssh.humanIntentTitle, "SSH 远端执行 · studio")
+        XCTAssertEqual(ssh.cleanedCommandPreview, "cd repo && swift test")
+        let rsync = record(#"rsync -avze "ssh -o BatchMode=yes" --exclude "build stuff" "./my source/" user@studio:/srv/work/"#)
+        XCTAssertEqual(rsync.humanIntentTitle, "文件同步 · studio")
+        XCTAssertEqual(rsync.cleanedCommandPreview, #""./my source/" → /srv/work/"#)
+        let pull = record("rsync -a user@[fd00::1]:/srv/work/ ./")
+        XCTAssertEqual(pull.humanIntentTitle, "文件同步 · fd00::1")
+        XCTAssertEqual(pull.cleanedCommandPreview, "/srv/work/ → ./")
+        XCTAssertEqual(record("swift test").humanIntentTitle, "运行测试验证")
+    }
+
+    @MainActor
+    func testDirectoryWatcherObservesPreferenceSlotAndActionWrites() async throws {
+        let bus = FleetBridgeBus(baseDirectoryURL: tempDir.appendingPathComponent("bridge"))
+        var callback: XCTestExpectation?
+        var observedLatency = 0.0
+        var start = DispatchTime.now()
+        let watcher = FleetBridgeDirectoryWatcher(bus: bus) {
+            observedLatency = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000
+            callback?.fulfill()
+            callback = nil
+        }
+        defer { watcher.stop() }
+
+        let writes: [(String, () throws -> Void)] = [
+            ("preferences", { try bus.writePreferences(FleetBridgePreferences()) }),
+            ("slots", { try bus.publishSlot(FleetBridgeSlotEnvelope(slotId: .agent, appName: "Test")) }),
+            ("actions", { try bus.enqueueAction(FleetBridgeActionCommand(targetSlot: .agent, action: "test")) }),
+        ]
+        for (name, write) in writes {
+            let changed = expectation(description: name)
+            callback = changed
+            start = .now()
+            try write()
+            await fulfillment(of: [changed], timeout: 1)
+            XCTAssertGreaterThanOrEqual(observedLatency, 40)
+            print("Fleet Bridge watcher \(name) latency: \(observedLatency) ms")
+        }
+        let staged = tempDir.appendingPathComponent("preferences-next.json")
+        try Data("{}".utf8).write(to: staged)
+        let replaced = expectation(description: "preferences replaced by another process")
+        callback = replaced
+        let writer = Process()
+        writer.executableURL = URL(fileURLWithPath: "/bin/mv")
+        writer.arguments = ["-f", staged.path, bus.preferencesFileURL.path]
+        start = .now()
+        try writer.run()
+        await fulfillment(of: [replaced], timeout: 1)
+        writer.waitUntilExit()
+        XCTAssertEqual(writer.terminationStatus, 0)
+        print("Fleet Bridge watcher child process latency: \(observedLatency) ms")
+
+        watcher.stop()
+        let stopped = expectation(description: "no callbacks after stop")
+        stopped.isInverted = true
+        callback = stopped
+        try bus.writePreferences(FleetBridgePreferences())
+        await fulfillment(of: [stopped], timeout: 0.12)
     }
 }
