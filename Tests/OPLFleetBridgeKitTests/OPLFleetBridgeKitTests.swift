@@ -321,15 +321,32 @@ extension OPLFleetBridgeKitTests {
             ProviderFuelItem(providerId: "codex", displayName: "Codex", billingMode: .officialSubscription, tokensPerSecond: 2_300),
             ProviderFuelItem(providerId: "agy", displayName: "Antigravity", billingMode: .officialSubscription, tokensPerSecond: 4_000),
         ]
-        // Active generating (`agy`, `codex`) come first, followed by active-session (`claude`), then idle (`gemini_app`).
-        XCTAssertEqual(ProviderFuelItem.displayOrder(providers).map(\.providerId), ["agy", "codex", "claude", "gemini_app"])
+        // Default preferences keep canonical spatial order (`codex` -> `agy` -> `gemini_app` -> `claude`) without dynamic jumping.
+        XCTAssertEqual(ProviderFuelItem.displayOrder(providers).map(\.providerId), ["codex", "agy", "gemini_app", "claude"])
+        // Explicit `.activeFirst` sort mode still supports generating-first ordering when opted in.
+        XCTAssertEqual(
+            ProviderFuelItem.displayOrder(providers, preferences: FleetBridgePreferences(fuelSortMode: .activeFirst)).map(\.providerId),
+            ["agy", "codex", "claude", "gemini_app"]
+        )
 
+        // Harnesses maintain canonical order regardless of enabled/online toggle state.
         let harnesses = [
-            LinkHarnessItem(id: "claude", harnessIds: ["claude"], name: "Claude", online: false, isEnabled: false, isReadOnly: false, statusLabel: ""),
-            LinkHarnessItem(id: "agy", harnessIds: ["agy"], name: "Antigravity", online: false, isEnabled: true, isReadOnly: false, statusLabel: ""),
-            LinkHarnessItem(id: "codex", harnessIds: ["codex"], name: "Codex", online: true, isEnabled: true, isReadOnly: false, statusLabel: ""),
+            LinkHarnessItem(id: "claude", harnessIds: ["claude"], name: "Claude", online: true, isEnabled: true, isReadOnly: false, statusLabel: ""),
+            LinkHarnessItem(id: "agy", harnessIds: ["agy"], name: "Antigravity", online: false, isEnabled: false, isReadOnly: false, statusLabel: ""),
+            LinkHarnessItem(id: "codex", harnessIds: ["codex"], name: "Codex", online: false, isEnabled: false, isReadOnly: false, statusLabel: ""),
         ]
         XCTAssertEqual(LinkHarnessItem.displayOrder(harnesses).map(\.id), ["codex", "agy", "claude"])
+
+        // Online nodes never jump order when a node transitions between ready and leased.
+        let leaseTestPayload = FleetHostSlotPayload(
+            daemonAlive: true,
+            nodes: [
+                FleetBridgeNodeItem(nodeId: "mini", displayName: "M5 Pro Mac mini", liveState: .readyLan, isLocal: true, priority: 400),
+                FleetBridgeNodeItem(nodeId: "ws", displayName: "RTX 4090 工作站", liveState: .readyLan, isLocal: false, priority: 850),
+                FleetBridgeNodeItem(nodeId: "m4", displayName: "M4 Max MacBook Pro", liveState: .leased, isLocal: false, priority: 350),
+            ]
+        )
+        XCTAssertEqual(leaseTestPayload.sortedOnlineNodes.map(\.nodeId), ["mini", "ws", "m4"])
 
         let targets = ["dsh", "claude", "agy", "codex"].map {
             GatewayAgentRoutingItem(targetId: $0, displayName: $0, installed: true, gatewayActive: true, routingTitle: "")
@@ -474,8 +491,8 @@ extension OPLFleetBridgeKitTests {
         let legacy = try decoder.decode(FleetBridgePreferences.self, from: Data(legacyJSON.utf8))
         XCTAssertFalse(legacy.cooperationEnabled)
         XCTAssertEqual(legacy.stripMode, .iconOnly)
-        XCTAssertEqual(legacy.fuelSortMode, .activeFirst)
-        XCTAssertTrue(legacy.fuelAutoCollapseInactive)
+        XCTAssertEqual(legacy.fuelSortMode, .custom)
+        XCTAssertFalse(legacy.fuelAutoCollapseInactive)
         XCTAssertTrue(legacy.fuelProviderOrder.isEmpty)
         XCTAssertTrue(legacy.fuelProviderDisplayModes.isEmpty)
 
@@ -483,15 +500,15 @@ extension OPLFleetBridgeKitTests {
         let custom = FleetBridgePreferences(
             cooperationEnabled: true,
             stripMode: .throughput,
-            fuelSortMode: .custom,
-            fuelAutoCollapseInactive: false,
+            fuelSortMode: .activeFirst,
+            fuelAutoCollapseInactive: true,
             fuelProviderOrder: ["gemini_app", "codex", "antigravity_cli", "antigravity"],
             fuelProviderDisplayModes: ["claude": .hidden, "gemini_app": .expanded]
         )
         try bus.writePreferences(custom)
         let loaded = bus.readPreferences()
-        XCTAssertEqual(loaded.fuelSortMode, .custom)
-        XCTAssertFalse(loaded.fuelAutoCollapseInactive)
+        XCTAssertEqual(loaded.fuelSortMode, .activeFirst)
+        XCTAssertTrue(loaded.fuelAutoCollapseInactive)
         XCTAssertEqual(loaded.fuelProviderOrder, ["gemini_app", "codex", "antigravity_cli", "antigravity"])
         XCTAssertEqual(loaded.fuelProviderDisplayModes["claude"], .hidden)
         XCTAssertEqual(loaded.fuelProviderDisplayModes["gemini_app"], .expanded)
@@ -512,8 +529,12 @@ extension OPLFleetBridgeKitTests {
             ProviderFuelItem(providerId: "antigravity", displayName: "Antigravity", billingMode: .officialSubscription),
         ]
 
+        // Default preferences keep canonical fixed order (`codex` -> `antigravity` -> `antigravity_cli` -> `gemini_app` -> `claude`).
+        let defaultSorted = ProviderFuelItem.displayOrder(items, preferences: FleetBridgePreferences())
+        XCTAssertEqual(defaultSorted.map(\.providerId), ["codex", "antigravity", "antigravity_cli", "gemini_app", "claude"])
+
         // ActiveFirst puts generating item (antigravity_cli) first, then activeSessions (gemini_app), then default rank (codex, antigravity, claude).
-        let activeSorted = ProviderFuelItem.displayOrder(items, preferences: FleetBridgePreferences())
+        let activeSorted = ProviderFuelItem.displayOrder(items, preferences: FleetBridgePreferences(fuelSortMode: .activeFirst))
         XCTAssertEqual(activeSorted.map(\.providerId), ["antigravity_cli", "gemini_app", "codex", "antigravity", "claude"])
 
         // Custom order hides claude and respects explicit user sequence even when another item is generating.
@@ -528,5 +549,110 @@ extension OPLFleetBridgeKitTests {
 
         XCTAssertTrue(try XCTUnwrap(items.first { $0.providerId == "gemini_app" }).hasLowQuotaAlert)
         XCTAssertFalse(try XCTUnwrap(items.first { $0.providerId == "codex" }).hasLowQuotaAlert)
+    }
+
+    func testNodeHardwareSpecsAndCpuModelArchInference() throws {
+        let ws = FleetBridgeNodeItem(
+            nodeId: "gaofeng-workstation",
+            displayName: "RTX 4090 Workstation",
+            site: "home",
+            networkTier: "lan",
+            liveState: .sleepingWakeable,
+            labels: ["development", "windows", "wsl", "gpu", "hyperv"],
+            cpuCores: 32,
+            memoryGb: 64,
+            gpuSummary: "RTX 4090 24G",
+            cpuModel: "13th Gen Intel(R) Core(TM) i9-13900K",
+            wakeCapable: true,
+            sleepCapable: true
+        )
+        XCTAssertEqual(ws.osFamily, .windowsWSL)
+        XCTAssertEqual(ws.archFamily, .intelX86)
+        XCTAssertEqual(ws.compactComputeSpecText, "32C · 64G")
+        XCTAssertEqual(ws.compactGpuBadgeText, "4090 24G")
+        XCTAssertTrue(ws.computeSpecTooltip.contains("i9-13900K"))
+
+        let mini = FleetBridgeNodeItem(
+            nodeId: "gaofeng-mini-m5pro",
+            displayName: "M5 Pro Mac mini",
+            site: "home",
+            networkTier: "lan",
+            liveState: .readyLan,
+            labels: ["controller", "macos", "apple-silicon", "tart"],
+            cpuCores: 18,
+            memoryGb: 64,
+            gpuSummary: nil,
+            cpuModel: "Apple M5 Pro",
+            isLocal: true
+        )
+        XCTAssertEqual(mini.archFamily, .arm64)
+        XCTAssertEqual(mini.compactComputeSpecText, "18C · 64G")
+        XCTAssertNil(mini.compactGpuBadgeText)
+        XCTAssertTrue(mini.computeSpecTooltip.contains("统一内存"))
+    }
+
+    func testNodePlatformAIComputeBadgesAndHoverSummary() throws {
+        func workstation(_ name: String, gpu: String, memory: Int? = nil, labels: [String] = ["windows", "gpu"]) -> FleetBridgeNodeItem {
+            FleetBridgeNodeItem(
+                nodeId: name.lowercased().replacingOccurrences(of: " ", with: "-"),
+                displayName: name,
+                liveState: .readyLan,
+                labels: labels,
+                memoryGb: memory,
+                gpuSummary: gpu,
+                cpuModel: "13th Gen Intel(R) Core(TM) i9-13900K CPU @ 3.00GHz"
+            )
+        }
+        func assertCUDA(_ node: FleetBridgeNodeItem, bars: Int, file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertEqual(node.aiComputeBadge, FleetNodeAIComputeBadge(ecosystem: .cuda, bars: bars), file: file, line: line)
+        }
+
+        let rtx4090 = workstation("RTX 4090 Workstation", gpu: "NVIDIA RTX 4090 24G", memory: 64)
+        assertCUDA(rtx4090, bars: 3)
+        XCTAssertEqual(rtx4090.platformStack, .windows)
+        XCTAssertTrue(rtx4090.hoverDetailSummary.contains("独显 NVIDIA RTX 4090 24G"))
+        XCTAssertTrue(rtx4090.hoverDetailSummary.contains("13900K"))
+        XCTAssertFalse(rtx4090.hoverDetailSummary.contains("(R)"))
+
+        assertCUDA(workstation("RTX 3090 NUC", gpu: "RTX 3090 24G"), bars: 2)
+
+        let m4Max = FleetBridgeNodeItem(
+            nodeId: "m4-max", displayName: "M4 Max Mac Studio", liveState: .readyLan,
+            labels: ["macos", "apple-silicon"], memoryGb: 128
+        )
+        XCTAssertEqual(m4Max.platformStack, .appleSilicon)
+        XCTAssertEqual(m4Max.aiComputeBadge, FleetNodeAIComputeBadge(ecosystem: .mlx, bars: 3))
+        XCTAssertTrue(m4Max.hoverDetailSummary.contains("Apple 统一内存 GPU/ANE"))
+
+        let m5Pro = FleetBridgeNodeItem(
+            nodeId: "m5-pro", displayName: "M5 Pro Mac mini", liveState: .readyLan,
+            labels: ["macos", "apple-silicon"], memoryGb: 64
+        )
+        XCTAssertEqual(m5Pro.aiComputeBadge, FleetNodeAIComputeBadge(ecosystem: .mlx, bars: 2))
+
+        let m2 = FleetBridgeNodeItem(
+            nodeId: "m2-air", displayName: "M2 Air MacBook Air", liveState: .readyLan,
+            labels: ["macos", "apple-silicon"], memoryGb: 24
+        )
+        XCTAssertEqual(m2.aiComputeBadge, FleetNodeAIComputeBadge(ecosystem: .mlx, bars: 1))
+
+        let intelMBP = FleetBridgeNodeItem(
+            nodeId: "intel-i9-mbp", displayName: "Intel i9 MBP", liveState: .readyLan,
+            labels: ["macos", "intel"], gpuSummary: "Radeon Pro 5500M",
+            cpuModel: "Intel Core i9 CPU @ 2.3GHz"
+        )
+        XCTAssertEqual(intelMBP.platformStack, .appleIntel)
+        XCTAssertNil(intelMBP.aiComputeBadge)
+        XCTAssertTrue(intelMBP.hoverDetailSummary.contains("传统独显 Radeon Pro 5500M（无 CUDA）"))
+
+        let intelIMac = FleetBridgeNodeItem(
+            nodeId: "intel-i9-imac", displayName: "Intel i9 iMac", liveState: .readyLan,
+            labels: ["macos", "intel"], gpuSummary: "Radeon Pro 580X"
+        )
+        XCTAssertNil(intelIMac.aiComputeBadge)
+
+        let wsl = workstation("WSL2 Workstation", gpu: "RTX 4090 24G", labels: ["windows", "wsl", "linux"])
+        XCTAssertEqual(wsl.platformStack, .windowsWSL)
+        XCTAssertTrue(wsl.hoverDetailSummary.contains("WSL2 + Win 双轨"))
     }
 }
