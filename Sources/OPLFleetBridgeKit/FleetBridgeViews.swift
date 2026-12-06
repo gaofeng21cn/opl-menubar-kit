@@ -99,7 +99,7 @@ public struct FleetBridgeUnifiedPopover<ExtraDiagnostics: View>: View {
         self._selectedTab = selectedTab
         self.updater = updater
         self.appName = appName
-        self.versionLabel = versionLabel ?? "Fleet Bridge v0.8.1" + (
+        self.versionLabel = versionLabel ?? "Fleet Bridge v0.8.2" + (
             (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
                 .map { " · \($0)" } ?? ""
         )

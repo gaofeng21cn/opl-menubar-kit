@@ -693,13 +693,18 @@ public struct FleetHostSlotPayload: Codable, Equatable, Sendable {
     }
 
     public var activeBreakdownLabel: String {
-        let r = max(0, remoteRunningJobs)
-        let l = max(0, localRunningJobs)
+        let runningItems = recentDispatches.filter { $0.status.isRunning }
+        let l = runningItems.isEmpty
+            ? max(0, localRunningJobs)
+            : runningItems.filter(\.isLocalAgentRunnerJob).count
+        let r = runningItems.isEmpty
+            ? max(0, remoteRunningJobs)
+            : max(0, runningItems.count - l)
         if r > 0 && l > 0 {
             return "算力 \(r) · 代理 \(l)"
         }
         if r > 0 {
-            return "远端算力中"
+            return "算力执行中"
         }
         if l > 0 {
             return "本机代理中"

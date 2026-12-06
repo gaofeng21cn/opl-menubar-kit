@@ -484,9 +484,25 @@ public final class OPLPopoverSizingHostingController<Content: View>: NSHostingCo
         fatalError("init(coder:) has not been implemented")
     }
 
+    public override func viewDidAppear() {
+        super.viewDidAppear()
+        harmonizePopoverFrameMaterial()
+    }
+
     public override func viewDidLayout() {
         super.viewDidLayout()
+        harmonizePopoverFrameMaterial()
         syncPopoverSize()
+    }
+
+    private func harmonizePopoverFrameMaterial() {
+        var node: NSView? = view.superview
+        while let current = node {
+            if let effectView = current as? NSVisualEffectView, effectView.blendingMode != .withinWindow {
+                effectView.blendingMode = .withinWindow
+            }
+            node = current.superview
+        }
     }
 
     public func syncPopoverSize() {
