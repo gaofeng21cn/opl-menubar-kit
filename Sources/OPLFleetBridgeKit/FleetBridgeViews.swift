@@ -125,7 +125,28 @@ public struct FleetBridgeUnifiedPopover<ExtraDiagnostics: View>: View {
             headerSection
 
             if let err = state.hostPayload?.lastError, !err.isEmpty {
-                OPLMenuBarErrorBanner(message: err, tint: .red)
+                if err.contains("完全磁盘访问") {
+                    HStack(spacing: 8) {
+                        Image(systemName: "lock.shield.fill")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                        Text(err)
+                            .font(.caption.weight(.medium))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 6)
+                        Button("去授权") {
+                            onSendAction(FleetBridgeActionCommand(targetSlot: .host, action: "open_fda_settings"))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.orange)
+                        .controlSize(.mini)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Color.orange.opacity(colorScheme == .dark ? 0.14 : 0.10))
+                } else {
+                    OPLMenuBarErrorBanner(message: err, tint: .red)
+                }
             } else if let host = state.hostPayload, (host.flowNeedsActionCount > 0 || host.flowBlockedCount > 0) {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.circle.fill")
