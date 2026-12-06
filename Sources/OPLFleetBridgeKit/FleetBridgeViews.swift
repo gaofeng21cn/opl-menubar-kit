@@ -72,6 +72,11 @@ public struct FleetBridgeUnifiedPopover<ExtraDiagnostics: View>: View {
     public let onToggleNotifications: (Bool) -> Void
     public let notificationsEnabled: Bool
     public let onRefresh: () -> Void
+    public let onPluginsChanged: ((FleetBridgePreferences) -> Void)?
+    public let pluginStatus: [FleetBridgePluginID: String]
+    private let preferencesBus: FleetBridgeBus
+    @State private var showsPlugins = false
+    @State private var preferencesError: String?
     public let onQuit: () -> Void
     private let extraDiagnostics: ExtraDiagnostics
     @StateObject private var layoutState = PopoverLayoutState()
@@ -93,16 +98,24 @@ public struct FleetBridgeUnifiedPopover<ExtraDiagnostics: View>: View {
         onToggleNotifications: @escaping (Bool) -> Void,
         onRefresh: @escaping () -> Void,
         onQuit: @escaping () -> Void,
+        preferencesBus: FleetBridgeBus = FleetBridgeBus(),
+        pluginStatus: [FleetBridgePluginID: String] = [:],
+        onPluginsChanged: ((FleetBridgePreferences) -> Void)? = nil,
         @ViewBuilder extraDiagnostics: () -> ExtraDiagnostics
     ) {
         self.state = state
         self._selectedTab = selectedTab
         self.updater = updater
         self.appName = appName
-        self.versionLabel = versionLabel ?? "Fleet Bridge v0.8.2" + (
-            (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
-                .map { " · \($0)" } ?? ""
+        let shortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        self.versionLabel = versionLabel ?? (
+            Bundle.main.bundleIdentifier == "io.github.gaofeng21cn.opl-fleet-bridge"
+                ? "OPL Fleet Bridge v\(shortVersion ?? "1.0.0")"
+                : "Fleet Bridge v0.8.2" + (shortVersion.map { " · \($0)" } ?? "")
         )
+        self.preferencesBus = preferencesBus
+        self.pluginStatus = pluginStatus
+        self.onPluginsChanged = onPluginsChanged
         self.notificationsEnabled = notificationsEnabled
         self.onSendAction = onSendAction
         self.onToggleCooperation = onToggleCooperation
@@ -124,7 +137,7 @@ public struct FleetBridgeUnifiedPopover<ExtraDiagnostics: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             headerSection
 
-            if let err = state.hostPayload?.lastError, !err.isEmpty {
+            if !showsPlugins, let err = state.hostPayload?.lastError, !err.isEmpty {
                 if err.contains("完全磁盘访问") {
                     HStack(spacing: 8) {
                         Image(systemName: "lock.shield.fill")
@@ -147,7 +160,7 @@ public struct FleetBridgeUnifiedPopover<ExtraDiagnostics: View>: View {
                 } else {
                     OPLMenuBarErrorBanner(message: err, tint: .red)
                 }
-            } else if let host = state.hostPayload, (host.flowNeedsActionCount > 0 || host.flowBlockedCount > 0) {
+            } else if !showsPlugins, let host = state.hostPayload, (host.flowNeedsActionCount > 0 || host.flowBlockedCount > 0) {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.circle.fill")
                         .font(.caption)
@@ -167,11 +180,14 @@ public struct FleetBridgeUnifiedPopover<ExtraDiagnostics: View>: View {
                 .background(Color.orange.opacity(colorScheme == .dark ? 0.14 : 0.10))
             }
 
-            if state.availableTabs.count >= 2 {
-                segmentedDomainBar
+            if showsPlugins || state.availableTabs.isEmpty {
+                pluginCenter
+            } else {
+                if state.availableTabs.count >= 2 {
+                    segmentedDomainBar
+                }
+                adaptiveTabContainer
             }
-
-            adaptiveTabContainer
 
             footerSection
         }
@@ -395,6 +411,23 @@ public struct FleetBridgeUnifiedPopover<ExtraDiagnostics: View>: View {
 
             Spacer(minLength: 6)
 
+            if onPluginsChanged != nil {
+                Button(action: togglePluginCenter) {
+                    Image(systemName: "puzzlepiece.extension")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(showsPlugins ? Color.accentColor : Color.secondary)
+                        .frame(width: 27, height: 27)
+                        .background(
+                            showsPlugins ? Color.accentColor.opacity(0.12)
+                                : (isDark ? Color.white.opacity(0.07) : Color.white),
+                            in: Circle()
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("插件管理中心")
+                .help("插件管理中心")
+            }
+
             Button(action: onRefresh) {
                 Image(systemName: "arrow.clockwise")
                     .font(.system(size: 12, weight: .semibold))
@@ -555,6 +588,77 @@ public struct FleetBridgeUnifiedPopover<ExtraDiagnostics: View>: View {
         .buttonStyle(.plain)
     }
 
+    private func togglePluginCenter() {
+        withAnimation(.easeInOut(duration: 0.18)) { showsPlugins.toggle() }
+    }
+
+    private var pluginCenter: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("插件管理中心")
+                .font(.headline)
+            ForEach(FleetBridgePluginID.allCases) { plugin in
+                let enabled = state.enabledPlugins.contains(plugin)
+                let symbol: String = switch plugin {
+                case .pulseFuel: "waveform.path.ecg"
+                case .fleetLink: "iphone"
+                case .gateway: "key.radiowaves.forward"
+                case .fleetHost: "server.rack"
+                }
+                HStack(alignment: .top, spacing: 9) {
+                    OPLMenuBarSymbolIcon(systemImage: symbol, tint: .accentColor)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text(plugin.title).font(.subheadline.weight(.semibold))
+                            Text(plugin.platformLabel)
+                                .font(.system(size: 9, weight: .medium))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(.quaternary, in: Capsule())
+                        }
+                        Text(plugin.summary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(enabled ? (pluginStatus[plugin] ?? "等待状态上报") : "已关闭")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(enabled ? Color.accentColor : Color.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Toggle(plugin.title, isOn: Binding(
+                        get: { enabled },
+                        set: { setPlugin(plugin, enabled: $0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                }
+                .padding(9)
+                .oplMenuBarCard(tint: .accentColor, cornerRadius: 10)
+            }
+            if let preferencesError {
+                OPLMenuBarErrorBanner(message: preferencesError, tint: .red)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 10)
+    }
+
+    private func setPlugin(_ plugin: FleetBridgePluginID, enabled: Bool) {
+        var preferences = preferencesBus.readPreferences()
+        if enabled {
+            preferences.enabledPlugins.insert(plugin)
+        } else {
+            preferences.enabledPlugins.remove(plugin)
+        }
+        do {
+            try preferencesBus.writePreferences(preferences)
+            preferencesError = nil
+            onPluginsChanged?(preferences)
+        } catch {
+            preferencesError = "插件设置保存失败 · \(error.localizedDescription)"
+        }
+    }
+
     private var footerSection: some View {
         OPLMenuBarFooter(
             updater: updater,
@@ -563,7 +667,8 @@ public struct FleetBridgeUnifiedPopover<ExtraDiagnostics: View>: View {
             onQuit: onQuit
         ) {
             HStack(spacing: 7) {
-                footerActionPill(
+                if state.selfSlot != .bridge || state.enabledPlugins.contains(.fleetHost) {
+                    footerActionPill(
                     title: "Flow 看板",
                     systemImage: "rectangle.3.group",
                     tint: .blue
@@ -571,15 +676,22 @@ public struct FleetBridgeUnifiedPopover<ExtraDiagnostics: View>: View {
                     onSendAction(FleetBridgeActionCommand(targetSlot: .host, action: "open_flow_dashboard"))
                 }
 
-                footerActionPill(
+                }
+                if state.selfSlot != .bridge || state.enabledPlugins.contains(.gateway) {
+                    footerActionPill(
                     title: "网关面板",
                     systemImage: "key.radiowaves.forward",
                     tint: .indigo
                 ) {
                     onSendAction(FleetBridgeActionCommand(targetSlot: .gateway, action: "open_gateway_window"))
+                    }
                 }
             }
         } moreMenu: {
+            if onPluginsChanged != nil {
+                Button("插件管理中心…", action: togglePluginCenter)
+                Divider()
+            }
             if let onSelectStripMode {
                 Menu("顶栏状态显示") {
                     ForEach(FleetBridgeStripMode.allCases) { mode in
@@ -597,13 +709,15 @@ public struct FleetBridgeUnifiedPopover<ExtraDiagnostics: View>: View {
                 }
                 Divider()
             }
-            Toggle(
+            if state.selfSlot != .bridge {
+                Toggle(
                 "合并舰队组件为单状态栏图标",
                 isOn: Binding(
                     get: { state.cooperationEnabled },
                     set: { onToggleCooperation($0) }
                 )
             )
+            }
             Toggle(
                 "任务投递与唤醒消息通知",
                 isOn: Binding(
@@ -2642,6 +2756,9 @@ public struct FleetDispatchTabView: View {
         @Published var isInactiveNodesExpanded = false
         @Published var isDispatchesExpanded = true
         @Published var showProbeDispatches = false
+        @Published var editingNodeID: String?
+        @Published var displayName = ""
+        @Published var nodeID = ""
     }
 
     public let host: FleetHostSlotPayload?
@@ -2881,6 +2998,31 @@ public struct FleetDispatchTabView: View {
         let tint = nodeSemanticTint(node)
         let isPureOffline = !node.liveState.isOnline && node.liveState != .sleepingWakeable && !node.wakeCapable
 
+        return VStack(alignment: .leading, spacing: 7) {
+            nodeRowContent(node, tint: tint, isPureOffline: isPureOffline)
+            if ui.editingNodeID == node.nodeId {
+                nodeIdentityEditor(node)
+            }
+        }
+        .padding(.horizontal, 8.5)
+        .padding(.vertical, 6.5)
+        .background(
+            node.isLocal
+                ? (isDark ? tint.opacity(0.10) : Color(red: 0.935, green: 0.965, blue: 1.0))
+                : OPLMenuBarStyle.subRowFillColor(isDark: isDark),
+            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+        )
+        .overlay {
+            if node.isLocal {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(tint.opacity(isDark ? 0.28 : 0.22), lineWidth: 0.75)
+            }
+        }
+        .opacity(isPureOffline ? 0.58 : 1.0)
+    }
+
+    private func nodeRowContent(_ node: FleetBridgeNodeItem, tint: Color, isPureOffline: Bool) -> some View {
+        let isDark = colorScheme == .dark
         return HStack(spacing: 9) {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(tint.opacity(node.isLocal ? (isDark ? 0.24 : 0.14) : (isDark ? 0.16 : 0.11)))
@@ -2890,67 +3032,56 @@ public struct FleetDispatchTabView: View {
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(tint)
                 }
+                .help("\(node.displayName)（\(node.nodeId)）")
 
-            VStack(alignment: .leading, spacing: 2.5) {
-                HStack(spacing: 5) {
+            VStack(alignment: .leading, spacing: 3.5) {
+                HStack(spacing: 4.5) {
                     Text(node.displayName)
                         .font(.caption.weight(node.isLocal ? .bold : .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
 
-                    if node.isController {
-                        Text("主控")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(Color.indigo)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(Color.indigo.opacity(isDark ? 0.20 : 0.12), in: Capsule())
-                    }
-
                     if node.isLocal {
                         Text("本机")
-                            .font(.system(size: 9.5, weight: .bold))
+                            .font(.system(size: 9, weight: .bold))
                             .foregroundStyle(tint)
-                            .padding(.horizontal, 5)
+                            .padding(.horizontal, 4.5)
                             .padding(.vertical, 1)
                             .background(tint.opacity(isDark ? 0.20 : 0.12), in: Capsule())
-                    } else if let site = node.humanSiteLabel {
-                        Text(site)
-                            .font(.system(size: 9.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(
-                                isDark ? Color.white.opacity(0.07) : Color.white,
-                                in: Capsule()
-                            )
+                    }
+
+                    if node.isController {
+                        nodeMiniIconPill(
+                            symbol: "crown.fill",
+                            foreground: .indigo,
+                            fill: Color.indigo.opacity(isDark ? 0.20 : 0.11),
+                            tooltip: "舰队主控节点 (Controller)"
+                        )
+                    }
+
+                    if let siteSymbol = node.siteSymbolName, let siteLabel = node.humanSiteLabel {
+                        nodeMiniIconPill(
+                            symbol: siteSymbol,
+                            foreground: .secondary,
+                            fill: isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.045),
+                            tooltip: "部署站点：\(siteLabel)"
+                        )
                     }
                 }
 
-                HStack(spacing: 5) {
-                    let netBadge: String = {
-                        switch node.liveState {
-                        case .readyLan: return "局域网直连"
-                        case .readyTailscale: return "异地组网"
-                        case .leased: return "任务占用中"
-                        case .sleepingWakeable: return "休眠可唤醒"
-                        case .drift: return "基线待同步"
-                        case .offline: return "当前离线"
-                        }
-                    }()
+                HStack(spacing: 4.5) {
+                    nodeLiveStateBadge(node, tint: tint, isPureOffline: isPureOffline, isDark: isDark)
 
-                    Text(netBadge)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(isPureOffline ? .secondary : tint)
+                    if let os = node.osFamily {
+                        nodeOSIconBadge(os, isDark: isDark)
+                    }
 
-                    if let leaseOwner = node.activeLeaseOwner, !leaseOwner.isEmpty {
-                        Text("· \(leaseOwner)")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Color.indigo)
-                    } else if let hw = node.humanHardwareSummary {
-                        Text("· \(hw)")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
+                    if let arch = node.archFamily {
+                        nodeArchDieBadge(arch, isDark: isDark)
+                    }
+
+                    ForEach(node.capabilityBadges) { cap in
+                        nodeCapabilityBadge(cap, isDark: isDark)
                     }
                 }
                 .lineLimit(1)
@@ -2991,22 +3122,270 @@ public struct FleetDispatchTabView: View {
                     .controlSize(.mini)
                 }
             }
+            Menu {
+                Button("编辑名称与节点 ID…") {
+                    ui.displayName = node.displayName
+                    ui.nodeID = node.nodeId
+                    ui.editingNodeID = node.nodeId
+                }
+                Button("复制节点 ID（\(node.nodeId)）") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(node.nodeId, forType: .string)
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .foregroundStyle(.secondary)
+                    .padding(3)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityLabel("\(node.displayName)操作")
         }
-        .padding(.horizontal, 8.5)
-        .padding(.vertical, 6.5)
-        .background(
-            node.isLocal
-                ? (isDark ? tint.opacity(0.10) : Color(red: 0.935, green: 0.965, blue: 1.0))
-                : OPLMenuBarStyle.subRowFillColor(isDark: isDark),
-            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-        )
-        .overlay {
-            if node.isLocal {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(tint.opacity(isDark ? 0.28 : 0.22), lineWidth: 0.75)
+    }
+
+    private func nodeMiniIconPill(
+        symbol: String,
+        foreground: Color,
+        fill: Color,
+        tooltip: String
+    ) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 8.5, weight: .semibold))
+            .foregroundStyle(foreground)
+            .frame(width: 16, height: 15)
+            .background(fill, in: Capsule())
+            .help(tooltip)
+            .accessibilityLabel(tooltip)
+    }
+
+    @ViewBuilder
+    private func nodeLiveStateBadge(
+        _ node: FleetBridgeNodeItem,
+        tint: Color,
+        isPureOffline: Bool,
+        isDark: Bool
+    ) -> some View {
+        let fg: Color = isPureOffline ? .secondary : tint
+        let bg: Color = isPureOffline
+            ? (isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.04))
+            : tint.opacity(isDark ? 0.18 : 0.11)
+
+        if let leaseOwner = node.activeLeaseOwner, !leaseOwner.isEmpty {
+            HStack(spacing: 3) {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 8, weight: .bold))
+                Text(leaseOwner)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(Color.indigo)
+            .padding(.horizontal, 5.5)
+            .frame(height: 17)
+            .background(Color.indigo.opacity(isDark ? 0.20 : 0.12), in: Capsule())
+            .help("任务执行占用中：\(leaseOwner)")
+            .accessibilityLabel("任务执行占用中：\(leaseOwner)")
+        } else if node.liveState == .sleepingWakeable {
+            HStack(spacing: 2.5) {
+                Image(systemName: "moon.zzz.fill")
+                    .font(.system(size: 8.5, weight: .semibold))
+                Image(systemName: "bolt.horizontal.fill")
+                    .font(.system(size: 8, weight: .bold))
+            }
+            .foregroundStyle(fg)
+            .padding(.horizontal, 5.5)
+            .frame(height: 17)
+            .background(bg, in: Capsule())
+            .help(node.liveState.label)
+            .accessibilityLabel(node.liveState.label)
+        } else {
+            Image(systemName: node.liveStateSymbolName)
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(fg)
+                .padding(.horizontal, 5.5)
+                .frame(height: 17)
+                .background(bg, in: Capsule())
+                .help(node.liveState.label)
+                .accessibilityLabel(node.liveState.label)
+        }
+    }
+
+    @ViewBuilder
+    private func nodeOSIconBadge(_ os: FleetNodeOSFamily, isDark: Bool) -> some View {
+        let neutralBg = isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.045)
+        switch os {
+        case .macOS:
+            Image(systemName: "apple.logo")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(.primary.opacity(0.84))
+                .padding(.horizontal, 5.5)
+                .frame(height: 17)
+                .background(neutralBg, in: Capsule())
+                .help(os.tooltip)
+                .accessibilityLabel(os.tooltip)
+        case .windowsWSL:
+            HStack(spacing: 3.5) {
+                windowsFourPaneGlyph()
+                    .foregroundStyle(isDark ? Color.cyan : Color.blue)
+                Rectangle()
+                    .fill(Color.primary.opacity(isDark ? 0.22 : 0.14))
+                    .frame(width: 0.8, height: 8.5)
+                Image(systemName: "terminal.fill")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(isDark ? Color.mint : Color.teal)
+            }
+            .padding(.horizontal, 5.5)
+            .frame(height: 17)
+            .background(
+                (isDark ? Color.cyan : Color.blue).opacity(isDark ? 0.14 : 0.08),
+                in: Capsule()
+            )
+            .overlay {
+                Capsule()
+                    .strokeBorder((isDark ? Color.cyan : Color.blue).opacity(isDark ? 0.24 : 0.16), lineWidth: 0.6)
+            }
+            .help(os.tooltip)
+            .accessibilityLabel(os.tooltip)
+        case .windows:
+            windowsFourPaneGlyph()
+                .foregroundStyle(isDark ? Color.cyan : Color.blue)
+                .padding(.horizontal, 5.5)
+                .frame(height: 17)
+                .background(neutralBg, in: Capsule())
+                .help(os.tooltip)
+                .accessibilityLabel(os.tooltip)
+        case .linux:
+            Image(systemName: "terminal.fill")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(isDark ? Color.mint : Color.teal)
+                .padding(.horizontal, 5.5)
+                .frame(height: 17)
+                .background(neutralBg, in: Capsule())
+                .help(os.tooltip)
+                .accessibilityLabel(os.tooltip)
+        }
+    }
+
+    private func windowsFourPaneGlyph() -> some View {
+        VStack(spacing: 1.3) {
+            HStack(spacing: 1.3) {
+                RoundedRectangle(cornerRadius: 0.8, style: .continuous).frame(width: 3.8, height: 3.8)
+                RoundedRectangle(cornerRadius: 0.8, style: .continuous).frame(width: 3.8, height: 3.8)
+            }
+            HStack(spacing: 1.3) {
+                RoundedRectangle(cornerRadius: 0.8, style: .continuous).frame(width: 3.8, height: 3.8)
+                RoundedRectangle(cornerRadius: 0.8, style: .continuous).frame(width: 3.8, height: 3.8)
             }
         }
-        .opacity(isPureOffline ? 0.58 : 1.0)
+    }
+
+    private func nodeArchDieBadge(_ arch: FleetNodeArchFamily, isDark: Bool) -> some View {
+        let accent: Color = {
+            switch arch {
+            case .arm64:
+                return isDark ? Color(red: 0.72, green: 0.60, blue: 1.0) : Color.indigo
+            case .intelX86:
+                return isDark ? Color.cyan : Color(red: 0.04, green: 0.44, blue: 0.82)
+            case .x86_64:
+                return .secondary
+            }
+        }()
+
+        return ZStack {
+            // Silicon package pins (top/bottom/left/right)
+            VStack(spacing: 9.5) {
+                HStack(spacing: 3) {
+                    Capsule().frame(width: 1.2, height: 2)
+                    Capsule().frame(width: 1.2, height: 2)
+                }
+                HStack(spacing: 3) {
+                    Capsule().frame(width: 1.2, height: 2)
+                    Capsule().frame(width: 1.2, height: 2)
+                }
+            }
+            HStack(spacing: 9.5) {
+                VStack(spacing: 3) {
+                    Capsule().frame(width: 2, height: 1.2)
+                    Capsule().frame(width: 2, height: 1.2)
+                }
+                VStack(spacing: 3) {
+                    Capsule().frame(width: 2, height: 1.2)
+                    Capsule().frame(width: 2, height: 1.2)
+                }
+            }
+            // Silicon die body with etched monogram ("A" for ARM, "i" for Intel, "x" for x86)
+            RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                .strokeBorder(accent, lineWidth: 1.1)
+                .background(
+                    RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                        .fill(accent.opacity(isDark ? 0.18 : 0.10))
+                )
+                .frame(width: 10.5, height: 10.5)
+                .overlay {
+                    Text(arch.dieMonogram)
+                        .font(.system(size: 7.5, weight: .black, design: .rounded))
+                        .foregroundStyle(accent)
+                }
+        }
+        .foregroundStyle(accent.opacity(0.85))
+        .padding(.horizontal, 4.5)
+        .frame(height: 17)
+        .background(accent.opacity(isDark ? 0.13 : 0.075), in: Capsule())
+        .help(arch.tooltip)
+        .accessibilityLabel(arch.tooltip)
+    }
+
+    private func nodeCapabilityBadge(_ cap: FleetNodeCapabilityBadge, isDark: Bool) -> some View {
+        let color: Color = {
+            switch cap {
+            case .gpu:
+                return isDark ? .green : Color(red: 0.10, green: 0.58, blue: 0.30)
+            case .container:
+                return isDark ? .cyan : .blue
+            case .virtualization:
+                return .purple
+            }
+        }()
+        return Image(systemName: cap.symbolName)
+            .font(.system(size: 8.5, weight: .semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 5)
+            .frame(height: 17)
+            .background(color.opacity(isDark ? 0.16 : 0.09), in: Capsule())
+            .help(cap.tooltip)
+            .accessibilityLabel(cap.tooltip)
+    }
+
+    private func nodeIdentityEditor(_ node: FleetBridgeNodeItem) -> some View {
+        let name = ui.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let id = ui.nodeID
+        let validID = FleetBridgeNodeItem.isValidNodeId(id)
+        return VStack(alignment: .leading, spacing: 5) {
+            TextField("显示名称", text: $ui.displayName)
+                .accessibilityLabel("显示名称")
+            TextField("节点 ID", text: $ui.nodeID)
+                .accessibilityLabel("节点 ID")
+            if !validID {
+                Text("节点 ID 须以小写字母或数字开头，最多 63 字符，可含 . _ -，不可用 IPv4 地址。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            HStack {
+                Spacer()
+                Button("取消") { ui.editingNodeID = nil }
+                Button("保存") {
+                    onSendAction(FleetBridgeActionCommand(
+                        targetSlot: .host,
+                        action: "update_node_identity",
+                        arguments: ["node_id": node.nodeId, "new_node_id": id, "display_name": name]
+                    ))
+                    ui.editingNodeID = nil
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(name.isEmpty || !validID)
+            }
+        }
+        .controlSize(.small)
     }
 
     // 3. Card: Task Dispatches (Running Vivid Focus + Live Timer vs Calm Historical Stream)

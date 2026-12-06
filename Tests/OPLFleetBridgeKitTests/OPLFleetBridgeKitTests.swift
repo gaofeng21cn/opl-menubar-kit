@@ -17,6 +17,54 @@ final class OPLFleetBridgeKitTests: XCTestCase {
         }
     }
 
+    func testBridgePluginPreferencesAndTabProjection() throws {
+        let defaults = try JSONDecoder().decode(FleetBridgePreferences.self, from: Data("{}".utf8))
+        XCTAssertEqual(defaults.enabledPlugins, Set(FleetBridgePluginID.allCases))
+        let bus = FleetBridgeBus(baseDirectoryURL: tempDir)
+        for (plugins, tabs): (Set<FleetBridgePluginID>, [FleetBridgeTab]) in [
+            (defaults.enabledPlugins, [.fuel, .link, .fleet]),
+            ([.gateway], [.fuel]), ([.pulseFuel], [.fuel]), ([.fleetLink], [.link]),
+            ([.fleetHost], [.fleet]), ([], []),
+        ] {
+            let preferences = FleetBridgePreferences(enabledPlugins: plugins)
+            try bus.writePreferences(preferences)
+            XCTAssertEqual(bus.readPreferences().enabledPlugins, plugins)
+            XCTAssertEqual(FleetBridgeElection.evaluate(
+                selfSlot: .bridge, preferences: preferences, slots: [:]
+            ).availableTabs, tabs)
+        }
+        let future = Data(#"{"enabledPlugins":["fleet_link","future_plugin"]}"#.utf8)
+        XCTAssertEqual(try JSONDecoder().decode(FleetBridgePreferences.self, from: future).enabledPlugins, [.fleetLink])
+    }
+
+    func testBridgeWinsAndLegacyHostYields() throws {
+        let bus = FleetBridgeBus(baseDirectoryURL: tempDir)
+        try bus.publishSlot(FleetBridgeSlotEnvelope(slotId: .host, appName: "OPL Fleet Host"))
+        try bus.publishSlot(FleetBridgeSlotEnvelope(slotId: .bridge, appName: "OPL Fleet Bridge"))
+        let slots = bus.readActiveSlots()
+        XCTAssertEqual(slots[.bridge]?.priority, 200)
+        XCTAssertEqual(slots[.bridge]?.canLead, true)
+        XCTAssertTrue(FleetBridgeElection.evaluate(selfSlot: .bridge, slots: slots).shouldShowStatusItem)
+        let host = FleetBridgeElection.evaluate(selfSlot: .host, slots: slots)
+        XCTAssertEqual(host.leaderSlot, .bridge)
+        XCTAssertFalse(host.shouldShowStatusItem)
+    }
+
+    func testLocalControllerKeepsHomeSiteAndValidatesNodeIdentity() {
+        let node = FleetBridgeNodeItem(nodeId: "m5-pro-mac-mini", displayName: "M5 Pro Mac mini",
+                                       site: "home", liveState: .readyLan,
+                                       hardwareSummary: "macOS · controller", isLocal: true)
+        XCTAssertTrue(node.isLocal)
+        XCTAssertTrue(node.isController)
+        XCTAssertEqual(node.humanSiteLabel, "家庭")
+        for valid in [node.nodeId, "1.a_b", String(repeating: "a", count: 63)] {
+            XCTAssertTrue(FleetBridgeNodeItem.isValidNodeId(valid), valid)
+        }
+        for invalid in ["192.168.1.1", "-node", "Node", " node", "node\n", "", String(repeating: "a", count: 64)] {
+            XCTAssertFalse(FleetBridgeNodeItem.isValidNodeId(invalid), invalid)
+        }
+    }
+
     func testSingleSlotStandaloneSelfBootstraps() throws {
         let bus = FleetBridgeBus(
             baseDirectoryURL: tempDir.appendingPathComponent("bridge", isDirectory: true),
@@ -289,15 +337,69 @@ extension OPLFleetBridgeKitTests {
         XCTAssertEqual(GatewayAgentRoutingItem.displayOrder(targets).map(\.routingBadgeTitle), ["codex 组", "gemini 组", "claude 组", "已托管"])
     }
 
-    func testDeviceSymbols() {
+    func testDeviceSymbolsAndSemanticNodeBadges() throws {
         for (device, symbol) in [
             ("Mac mini M5", "macmini"), ("MacBook Pro", "laptopcomputer"), ("iMac", "desktopcomputer"),
-            ("Intel NUC", "cpu"), ("Windows 工作站", "cpu"), ("RTX 4090", "cpu"),
-            ("WSL2", "cpu"), ("GPU 节点", "cpu"), ("云主机", "cloud"), ("Linux", "server.rack"),
+            ("Intel NUC", "pc"), ("Windows 工作站", "pc"), ("RTX 4090", "pc"),
+            ("WSL2", "pc"), ("GPU 节点", "pc"), ("云主机", "cloud"), ("Linux", "server.rack"),
         ] {
             let node = FleetBridgeNodeItem(nodeId: "node", displayName: device, liveState: .offline)
-            XCTAssertEqual(node.deviceSymbolName, symbol)
+            XCTAssertEqual(node.deviceSymbolName, symbol, device)
         }
+
+        // Verify 7+ labels are preserved end-to-end without 4-label truncation, driving dual-track & capability badges
+        let workstation = FleetBridgeNodeItem(
+            nodeId: "gaofeng-workstation",
+            displayName: "RTX 4090 Workstation",
+            site: "home",
+            liveState: .sleepingWakeable,
+            hardwareSummary: "development · windows · wsl · gpu · hyperv · android-emulator · windows-clean-guest-reserve",
+            labels: ["development", "windows", "wsl", "gpu", "hyperv", "android-emulator", "windows-clean-guest-reserve"],
+            wakeCapable: true,
+            priority: 850
+        )
+        XCTAssertEqual(workstation.deviceSymbolName, "pc")
+        XCTAssertEqual(workstation.siteSymbolName, "house.fill")
+        XCTAssertEqual(workstation.osFamily, .windowsWSL)
+        XCTAssertEqual(workstation.osFamily?.isDualTrack, true)
+        XCTAssertEqual(workstation.archFamily, .x86_64)
+        XCTAssertEqual(workstation.capabilityBadges, [.gpu, .virtualization])
+
+        let macMini = FleetBridgeNodeItem(
+            nodeId: "gaofeng-mini-m5pro",
+            displayName: "M5 Pro Mac mini",
+            site: "home",
+            liveState: .readyLan,
+            labels: ["controller", "development", "macos", "apple-silicon", "mac-gui", "mac-signing", "tart"],
+            isLocal: true,
+            priority: 400
+        )
+        XCTAssertTrue(macMini.isController)
+        XCTAssertEqual(macMini.osFamily, .macOS)
+        XCTAssertEqual(macMini.archFamily, .arm64)
+        XCTAssertEqual(macMini.archFamily?.dieMonogram, "A")
+        XCTAssertEqual(macMini.capabilityBadges, [.virtualization])
+
+        let mbpIntel = FleetBridgeNodeItem(
+            nodeId: "gaofeng-mbp-i9",
+            displayName: "Intel i9 MacBook Pro",
+            site: "home",
+            liveState: .readyLan,
+            labels: ["development", "macos", "intel", "x86-64", "docker", "offload"],
+            priority: 700
+        )
+        XCTAssertEqual(mbpIntel.osFamily, .macOS)
+        XCTAssertEqual(mbpIntel.archFamily, .intelX86)
+        XCTAssertEqual(mbpIntel.archFamily?.dieMonogram, "i")
+        XCTAssertEqual(mbpIntel.capabilityBadges, [.container])
+
+        // Legacy JSON without `labels` key still decodes cleanly
+        let legacyNodeJSON = #"{"nodeId":"gaofeng-nuc","displayName":"RTX 3090 NUC","liveState":"sleeping_wakeable","hardwareSummary":"development · windows · wsl · gpu","wakeCapable":true,"sleepCapable":true,"isLocal":false,"priority":550}"#
+        let decoded = try JSONDecoder().decode(FleetBridgeNodeItem.self, from: Data(legacyNodeJSON.utf8))
+        XCTAssertEqual(decoded.labels, [])
+        XCTAssertEqual(decoded.osFamily, .windowsWSL)
+        XCTAssertEqual(decoded.archFamily, .intelX86)
+        XCTAssertEqual(decoded.capabilityBadges, [.gpu])
     }
 
     func testRemoteTransportIntentAndPreview() {

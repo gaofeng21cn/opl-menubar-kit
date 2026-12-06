@@ -371,6 +371,7 @@ public final class FleetBridgeDirectoryWatcher {
 public struct FleetBridgeState: Equatable, Sendable {
     public let selfSlot: FleetBridgeSlotID
     public let cooperationEnabled: Bool
+    public let enabledPlugins: Set<FleetBridgePluginID>
     public let stripMode: FleetBridgeStripMode
     public let leaderSlot: FleetBridgeSlotID
     public let shouldShowStatusItem: Bool
@@ -405,9 +406,19 @@ public enum FleetBridgeElection {
 
     public static func evaluate(
         selfSlot: FleetBridgeSlotID,
+        preferences: FleetBridgePreferences,
+        slots: [FleetBridgeSlotID: FleetBridgeSlotEnvelope]
+    ) -> FleetBridgeState {
+        evaluate(selfSlot: selfSlot, cooperationEnabled: preferences.cooperationEnabled,
+                 stripMode: preferences.stripMode, slots: slots, enabledPlugins: preferences.enabledPlugins)
+    }
+
+    public static func evaluate(
+        selfSlot: FleetBridgeSlotID,
         cooperationEnabled: Bool = true,
         stripMode: FleetBridgeStripMode = .throughput,
-        slots: [FleetBridgeSlotID: FleetBridgeSlotEnvelope]
+        slots: [FleetBridgeSlotID: FleetBridgeSlotEnvelope],
+        enabledPlugins: Set<FleetBridgePluginID> = Set(FleetBridgePluginID.allCases)
     ) -> FleetBridgeState {
         let leadCandidates = slots.values
             .filter { $0.canLead }
@@ -416,9 +427,12 @@ public enum FleetBridgeElection {
                 return a.slotId.rawValue < b.slotId.rawValue
             }
 
-        let leaderSlot = leadCandidates.first?.slotId ?? selfSlot
+        let isBridge = selfSlot == .bridge
+        let leaderSlot = isBridge ? .bridge : (leadCandidates.first?.slotId ?? selfSlot)
         let shouldShowStatusItem: Bool
-        if selfSlot == .gateway {
+        if leaderSlot == .bridge {
+            shouldShowStatusItem = isBridge
+        } else if selfSlot == .gateway {
             shouldShowStatusItem = !cooperationEnabled
         } else if !cooperationEnabled {
             shouldShowStatusItem = true
@@ -426,25 +440,32 @@ public enum FleetBridgeElection {
             shouldShowStatusItem = (leaderSlot == selfSlot)
         }
 
-        let host = slots[.host]?.host
-        let agent = slots[.agent]?.agent
-        let link = slots[.link]?.link
-        let gateway = slots[.gateway]?.gateway
+        let host = !isBridge || enabledPlugins.contains(.fleetHost) ? slots[.host]?.host : nil
+        let agent = !isBridge || enabledPlugins.contains(.pulseFuel) ? slots[.agent]?.agent : nil
+        let link = !isBridge || enabledPlugins.contains(.fleetLink) ? slots[.link]?.link : nil
+        let gateway = !isBridge || enabledPlugins.contains(.gateway) ? slots[.gateway]?.gateway : nil
 
         var detectedTabs: [FleetBridgeTab] = []
-        if agent != nil || gateway != nil { detectedTabs.append(.fuel) }
-        if link != nil { detectedTabs.append(.link) }
-        if host != nil { detectedTabs.append(.fleet) }
+        if isBridge {
+            if enabledPlugins.contains(.pulseFuel) || enabledPlugins.contains(.gateway) { detectedTabs.append(.fuel) }
+            if enabledPlugins.contains(.fleetLink) { detectedTabs.append(.link) }
+            if enabledPlugins.contains(.fleetHost) { detectedTabs.append(.fleet) }
+        } else {
+            if agent != nil || gateway != nil { detectedTabs.append(.fuel) }
+            if link != nil { detectedTabs.append(.link) }
+            if host != nil { detectedTabs.append(.fleet) }
+        }
         if detectedTabs.isEmpty {
             switch selfSlot {
+            case .bridge: break
             case .agent, .gateway: detectedTabs = [.fuel]
             case .link: detectedTabs = [.link]
             case .host: detectedTabs = [.fleet]
             }
         }
 
-        let isUnified = cooperationEnabled && (detectedTabs.count >= 2 || selfSlot == .host)
-        let tabs: [FleetBridgeTab] = isUnified ? [.fuel, .link, .fleet] : detectedTabs
+        let isUnified = isBridge || (cooperationEnabled && (detectedTabs.count >= 2 || selfSlot == .host))
+        let tabs: [FleetBridgeTab] = isUnified && !isBridge ? FleetBridgeTab.allCases : detectedTabs
         let strip = buildStripSummary(
             selfSlot: selfSlot,
             isUnified: isUnified,
@@ -467,7 +488,7 @@ public enum FleetBridgeElection {
         } else {
             switch selfSlot {
             case .host: symbol = "point.3.connected.trianglepath.dotted"
-            case .agent, .gateway: symbol = "waveform.path.ecg"
+            case .bridge, .agent, .gateway: symbol = "waveform.path.ecg"
             case .link: symbol = "link"
             }
         }
@@ -475,6 +496,7 @@ public enum FleetBridgeElection {
         return FleetBridgeState(
             selfSlot: selfSlot,
             cooperationEnabled: cooperationEnabled,
+            enabledPlugins: enabledPlugins,
             stripMode: stripMode,
             leaderSlot: leaderSlot,
             shouldShowStatusItem: shouldShowStatusItem,
@@ -524,7 +546,7 @@ public enum FleetBridgeElection {
 
         if !isUnified {
             switch selfSlot {
-            case .agent:
+            case .bridge, .agent:
                 return tpsText
             case .host:
                 if let host, !host.nodes.isEmpty {

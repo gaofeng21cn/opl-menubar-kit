@@ -59,6 +59,35 @@ public enum FleetBridgeFuelCardMode: String, Codable, CaseIterable, Identifiable
     }
 }
 
+public enum FleetBridgePluginID: String, Codable, CaseIterable, Identifiable, Sendable {
+    case pulseFuel = "pulse_fuel"
+    case fleetLink = "fleet_link"
+    case gateway = "gateway"
+    case fleetHost = "fleet_host"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .pulseFuel: return "脉搏与燃料"
+        case .fleetLink: return "手机远控"
+        case .gateway: return "模型网关"
+        case .fleetHost: return "算力与桌面宿主"
+        }
+    }
+
+    public var summary: String {
+        switch self {
+        case .pulseFuel: return "实时 Token/s 吞吐、三池订阅窗口与座舱上报"
+        case .fleetLink: return "端到端加密连接手机 OPL Link 与本机工具遥控"
+        case .gateway: return "OPL Gateway 余额、分组密钥认领与 CLI 路由注入"
+        case .fleetHost: return "多机舰队探活调度、MCP 守护与 macOS 桌面控制"
+        }
+    }
+
+    public var platformLabel: String { self == .fleetHost ? "含 macOS 专属增强" : "全平台" }
+}
+
 public struct FleetBridgePreferences: Codable, Equatable, Sendable {
     public var schema: String
     public var cooperationEnabled: Bool
@@ -67,6 +96,7 @@ public struct FleetBridgePreferences: Codable, Equatable, Sendable {
     public var fuelAutoCollapseInactive: Bool
     public var fuelProviderOrder: [String]
     public var fuelProviderDisplayModes: [String: FleetBridgeFuelCardMode]
+    public var enabledPlugins: Set<FleetBridgePluginID>
     public var updatedAt: Date
 
     public init(
@@ -76,6 +106,7 @@ public struct FleetBridgePreferences: Codable, Equatable, Sendable {
         fuelAutoCollapseInactive: Bool = true,
         fuelProviderOrder: [String] = [],
         fuelProviderDisplayModes: [String: FleetBridgeFuelCardMode] = [:],
+        enabledPlugins: Set<FleetBridgePluginID> = Set(FleetBridgePluginID.allCases),
         updatedAt: Date = Date()
     ) {
         self.schema = FleetBridgeSchema.preferences
@@ -85,13 +116,14 @@ public struct FleetBridgePreferences: Codable, Equatable, Sendable {
         self.fuelAutoCollapseInactive = fuelAutoCollapseInactive
         self.fuelProviderOrder = fuelProviderOrder
         self.fuelProviderDisplayModes = fuelProviderDisplayModes
+        self.enabledPlugins = enabledPlugins
         self.updatedAt = updatedAt
     }
 
     private enum CodingKeys: String, CodingKey {
         case schema, cooperationEnabled, stripMode
         case fuelSortMode, fuelAutoCollapseInactive, fuelProviderOrder, fuelProviderDisplayModes
-        case updatedAt
+        case enabledPlugins, updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -103,11 +135,18 @@ public struct FleetBridgePreferences: Codable, Equatable, Sendable {
         self.fuelAutoCollapseInactive = try c.decodeIfPresent(Bool.self, forKey: .fuelAutoCollapseInactive) ?? true
         self.fuelProviderOrder = try c.decodeIfPresent([String].self, forKey: .fuelProviderOrder) ?? []
         self.fuelProviderDisplayModes = try c.decodeIfPresent([String: FleetBridgeFuelCardMode].self, forKey: .fuelProviderDisplayModes) ?? [:]
+        self.enabledPlugins = try c.decodeIfPresent([String].self, forKey: .enabledPlugins)
+            .map { Set($0.compactMap(FleetBridgePluginID.init(rawValue:))) } ?? Set(FleetBridgePluginID.allCases)
         self.updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
+
+    public func isPluginEnabled(_ plugin: FleetBridgePluginID) -> Bool {
+        enabledPlugins.contains(plugin)
     }
 }
 
 public enum FleetBridgeSlotID: String, Codable, CaseIterable, Identifiable, Sendable {
+    case bridge = "bridge"
     case host = "host"
     case agent = "agent"
     case link = "link"
@@ -117,6 +156,7 @@ public enum FleetBridgeSlotID: String, Codable, CaseIterable, Identifiable, Send
 
     public var defaultPriority: Int {
         switch self {
+        case .bridge: return 200
         case .host: return 100
         case .agent: return 80
         case .link: return 60
@@ -126,7 +166,7 @@ public enum FleetBridgeSlotID: String, Codable, CaseIterable, Identifiable, Send
 
     public var defaultCanLead: Bool {
         switch self {
-        case .host, .agent, .link:
+        case .bridge, .host, .agent, .link:
             return true
         case .gateway:
             return false
@@ -135,6 +175,7 @@ public enum FleetBridgeSlotID: String, Codable, CaseIterable, Identifiable, Send
 
     public var displayTitle: String {
         switch self {
+        case .bridge: return "OPL Fleet Bridge"
         case .agent: return "本机脉搏"
         case .link: return "手机远控"
         case .host: return "多机舰队"
@@ -213,6 +254,93 @@ public enum FleetNodeLiveState: String, Codable, Equatable, Sendable {
     }
 }
 
+public enum FleetNodeOSFamily: String, Codable, Equatable, Sendable {
+    case macOS = "macos"
+    case windowsWSL = "windows_wsl"
+    case windows = "windows"
+    case linux = "linux"
+
+    public var primarySymbolName: String {
+        switch self {
+        case .macOS: return "apple.logo"
+        case .windowsWSL, .windows: return "square.grid.2x2.fill"
+        case .linux: return "terminal.fill"
+        }
+    }
+
+    public var secondarySymbolName: String? {
+        switch self {
+        case .windowsWSL: return "terminal.fill"
+        case .macOS, .windows, .linux: return nil
+        }
+    }
+
+    public var isDualTrack: Bool { self == .windowsWSL }
+
+    public var tooltip: String {
+        switch self {
+        case .macOS: return "系统：macOS"
+        case .windowsWSL: return "双轨运行环境：Windows 宿主机 + WSL2 Linux（默认投递 WSL2，支持 WSLInterop 桥接原生 Windows）"
+        case .windows: return "系统：Windows"
+        case .linux: return "系统：Linux"
+        }
+    }
+}
+
+public enum FleetNodeArchFamily: String, Codable, Equatable, Sendable {
+    case arm64 = "arm64"
+    case intelX86 = "intel_x86"
+    case x86_64 = "x86_64"
+
+    public var dieMonogram: String {
+        switch self {
+        case .arm64: return "A"
+        case .intelX86: return "i"
+        case .x86_64: return "x"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .arm64: return "ARM"
+        case .intelX86: return "Intel"
+        case .x86_64: return "x86"
+        }
+    }
+
+    public var tooltip: String {
+        switch self {
+        case .arm64: return "处理器架构：ARM64（Apple Silicon）"
+        case .intelX86: return "处理器架构：Intel x86_64"
+        case .x86_64: return "处理器架构：x86_64"
+        }
+    }
+}
+
+public enum FleetNodeCapabilityBadge: String, Codable, Equatable, Identifiable, Sendable {
+    case gpu = "gpu"
+    case container = "container"
+    case virtualization = "virtualization"
+
+    public var id: String { rawValue }
+
+    public var symbolName: String {
+        switch self {
+        case .gpu: return "bolt.fill"
+        case .container: return "shippingbox.fill"
+        case .virtualization: return "cube.transparent.fill"
+        }
+    }
+
+    public var tooltip: String {
+        switch self {
+        case .gpu: return "独立 GPU 算力就绪（CUDA / 重型推理与渲染优先）"
+        case .container: return "容器运行时就绪（OrbStack / Docker）"
+        case .virtualization: return "隔离虚拟机宿主（Tart / Hyper-V / VMware）"
+        }
+    }
+}
+
 public struct FleetBridgeNodeItem: Codable, Equatable, Identifiable, Sendable {
     public var id: String { nodeId }
     public var nodeId: String
@@ -221,6 +349,7 @@ public struct FleetBridgeNodeItem: Codable, Equatable, Identifiable, Sendable {
     public var networkTier: String?
     public var liveState: FleetNodeLiveState
     public var hardwareSummary: String?
+    public var labels: [String]
     public var activeLeaseOwner: String?
     public var wakeCapable: Bool
     public var sleepCapable: Bool
@@ -234,6 +363,7 @@ public struct FleetBridgeNodeItem: Codable, Equatable, Identifiable, Sendable {
         networkTier: String? = nil,
         liveState: FleetNodeLiveState,
         hardwareSummary: String? = nil,
+        labels: [String] = [],
         activeLeaseOwner: String? = nil,
         wakeCapable: Bool = false,
         sleepCapable: Bool = false,
@@ -246,6 +376,7 @@ public struct FleetBridgeNodeItem: Codable, Equatable, Identifiable, Sendable {
         self.networkTier = networkTier
         self.liveState = liveState
         self.hardwareSummary = hardwareSummary
+        self.labels = labels
         self.activeLeaseOwner = activeLeaseOwner
         self.wakeCapable = wakeCapable
         self.sleepCapable = sleepCapable
@@ -253,16 +384,52 @@ public struct FleetBridgeNodeItem: Codable, Equatable, Identifiable, Sendable {
         self.priority = priority
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case nodeId, displayName, site, networkTier, liveState
+        case hardwareSummary, labels, activeLeaseOwner
+        case wakeCapable, sleepCapable, isLocal, priority
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.nodeId = try c.decode(String.self, forKey: .nodeId)
+        self.displayName = try c.decode(String.self, forKey: .displayName)
+        self.site = try c.decodeIfPresent(String.self, forKey: .site)
+        self.networkTier = try c.decodeIfPresent(String.self, forKey: .networkTier)
+        self.liveState = try c.decodeIfPresent(FleetNodeLiveState.self, forKey: .liveState) ?? .offline
+        self.hardwareSummary = try c.decodeIfPresent(String.self, forKey: .hardwareSummary)
+        self.labels = try c.decodeIfPresent([String].self, forKey: .labels) ?? []
+        self.activeLeaseOwner = try c.decodeIfPresent(String.self, forKey: .activeLeaseOwner)
+        self.wakeCapable = try c.decodeIfPresent(Bool.self, forKey: .wakeCapable) ?? false
+        self.sleepCapable = try c.decodeIfPresent(Bool.self, forKey: .sleepCapable) ?? false
+        self.isLocal = try c.decodeIfPresent(Bool.self, forKey: .isLocal) ?? false
+        self.priority = try c.decodeIfPresent(Int.self, forKey: .priority) ?? 500
+    }
+
     public static func isValidNodeId(_ candidate: String) -> Bool {
-        let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.count <= 63 else { return false }
-        guard trimmed.range(of: #"^[a-z0-9][a-z0-9._-]*$"#, options: .regularExpression) != nil else {
-            return false
+        candidate.range(of: #"\A[a-z0-9][a-z0-9._-]{0,62}\z"#, options: .regularExpression) != nil
+            && candidate.range(of: #"\A(?:[0-9]{1,3}\.){3}[0-9]{1,3}\z"#, options: .regularExpression) == nil
+    }
+
+    private var orderedNormalizedTags: [String] {
+        var result: [String] = []
+        var seen: Set<String> = []
+        let summaryParts = (hardwareSummary ?? "")
+            .components(separatedBy: "·")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        for raw in labels + summaryParts {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let key = trimmed.lowercased()
+            if seen.insert(key).inserted {
+                result.append(trimmed)
+            }
         }
-        if trimmed.range(of: #"^(?:\d{1,3}\.){3}\d{1,3}$"#, options: .regularExpression) != nil {
-            return false
-        }
-        return true
+        return result
+    }
+
+    public var resolvedTagSet: Set<String> {
+        Set(orderedNormalizedTags.map { $0.lowercased() })
     }
 
     public var humanSiteLabel: String? {
@@ -278,38 +445,118 @@ public struct FleetBridgeNodeItem: Codable, Equatable, Identifiable, Sendable {
         }
     }
 
+    public var siteSymbolName: String? {
+        guard let raw = site?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !raw.isEmpty else {
+            return nil
+        }
+        switch raw {
+        case "home": return "house.fill"
+        case "lab": return "building.2.fill"
+        case "portable": return "briefcase.fill"
+        case "cloud": return "cloud.fill"
+        default: return "mappin.circle.fill"
+        }
+    }
+
+    public var liveStateSymbolName: String {
+        switch liveState {
+        case .readyLan: return "cable.connector.horizontal"
+        case .readyTailscale: return "point.3.connected.trianglepath.dotted"
+        case .leased: return "play.fill"
+        case .sleepingWakeable: return "moon.zzz.fill"
+        case .drift: return "exclamationmark.arrow.triangle.2.circlepath"
+        case .offline: return "slash.circle"
+        }
+    }
+
     public var deviceSymbolName: String {
-        let description = [displayName, nodeId, hardwareSummary ?? ""].joined(separator: " ").lowercased()
+        let description = ([displayName, nodeId, hardwareSummary ?? ""] + labels).joined(separator: " ").lowercased()
         if site?.lowercased() == "cloud" || description.contains("cloud") || description.contains("云主机") { return "cloud" }
         if description.contains("mac mini") || description.contains("macmini") || description.contains("mac-mini") { return "macmini" }
         if description.contains("macbook") { return "laptopcomputer" }
         if description.contains("imac") { return "desktopcomputer" }
-        if ["windows", "wsl", "rtx", "gpu", "nuc", "workstation", "工作站"].contains(where: description.contains) { return "cpu" }
+        if ["windows", "wsl", "rtx", "gpu", "nuc", "workstation", "工作站"].contains(where: description.contains) { return "pc" }
         return "server.rack"
     }
 
-    public var isController: Bool {
-        guard let raw = hardwareSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-            return false
+    public var osFamily: FleetNodeOSFamily? {
+        let tags = resolvedTagSet
+        let text = [displayName, nodeId].joined(separator: " ").lowercased()
+        if tags.contains("macos") || tags.contains("apple-silicon") || tags.contains("mac-gui")
+            || text.contains("mac mini") || text.contains("macmini") || text.contains("mac-mini")
+            || text.contains("macbook") || text.contains("imac") || text.contains("mac studio")
+        {
+            return .macOS
         }
-        return raw.components(separatedBy: "·")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-            .contains("controller")
+        let hasWin = tags.contains("windows") || text.contains("windows")
+        let hasWSL = tags.contains("wsl") || tags.contains("wsl2") || text.contains("wsl")
+        if hasWSL || (hasWin && tags.contains("linux")) {
+            return .windowsWSL
+        }
+        if hasWin {
+            return .windows
+        }
+        if tags.contains("linux") || text.contains("linux") || text.contains("ubuntu") || site?.lowercased() == "cloud" {
+            return .linux
+        }
+        if text.contains("workstation") || text.contains("工作站") || text.contains("nuc") {
+            return .windows
+        }
+        return nil
+    }
+
+    public var archFamily: FleetNodeArchFamily? {
+        let tags = resolvedTagSet
+        let text = [displayName, nodeId].joined(separator: " ").lowercased()
+        if tags.contains("apple-silicon") || tags.contains("arm64") || tags.contains("aarch64") || tags.contains("arm")
+            || text.range(of: #"(?:^|[^a-z0-9])m[1-9](?:[^a-z0-9]|max|pro|ultra|$)"#, options: .regularExpression) != nil
+        {
+            return .arm64
+        }
+        if tags.contains("intel") || text.contains("intel") || text.contains("nuc")
+            || text.range(of: #"(?:^|[^a-z0-9])i[3579](?:[^a-z0-9]|$)"#, options: .regularExpression) != nil
+        {
+            return .intelX86
+        }
+        if tags.contains("x86-64") || tags.contains("x86_64") || tags.contains("amd64")
+            || osFamily == .windowsWSL || osFamily == .windows
+        {
+            return .x86_64
+        }
+        return nil
+    }
+
+    public var capabilityBadges: [FleetNodeCapabilityBadge] {
+        let tags = resolvedTagSet
+        let text = [displayName, nodeId].joined(separator: " ").lowercased()
+        var out: [FleetNodeCapabilityBadge] = []
+        if tags.contains("gpu") || tags.contains("cuda") || text.contains("rtx") {
+            out.append(.gpu)
+        }
+        if tags.contains("docker") || tags.contains("orbstack") {
+            out.append(.container)
+        }
+        if tags.contains("tart") || tags.contains("hyperv") || tags.contains("vmware") {
+            out.append(.virtualization)
+        }
+        return out
+    }
+
+    public var isController: Bool {
+        resolvedTagSet.contains("controller")
     }
 
     public var humanHardwareSummary: String? {
-        guard let raw = hardwareSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-            return nil
-        }
+        let rawTokens = orderedNormalizedTags
+        guard !rawTokens.isEmpty else { return nil }
         let hiddenTags: Set<String> = [
             "development", "controller", "mac-gui", "mac-signing", "tart",
             "clean-guest-producer", "windows-clean-guest-reserve", "android-emulator",
             "hyperv", "offload", "x86-64", "vmware", "docker", "gpu", "general", "apple-gui",
         ]
         var seen: Set<String> = []
-        let tokens = raw.components(separatedBy: "·")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty && !hiddenTags.contains($0.lowercased()) }
+        let tokens = rawTokens
+            .filter { !hiddenTags.contains($0.lowercased()) }
             .map { token -> String in
                 switch token.lowercased() {
                 case "macos": return "macOS"
