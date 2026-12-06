@@ -239,9 +239,15 @@ public struct FleetBridgeNodeItem: Codable, Equatable, Identifiable, Sendable {
         guard let raw = hardwareSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return nil
         }
+        let hiddenTags: Set<String> = [
+            "development", "controller", "mac-gui", "mac-signing", "tart",
+            "clean-guest-producer", "windows-clean-guest-reserve", "android-emulator",
+            "hyperv", "offload", "x86-64", "vmware", "docker", "gpu", "general", "apple-gui",
+        ]
+        var seen: Set<String> = []
         let tokens = raw.components(separatedBy: "·")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty && $0.lowercased() != "development" && $0.lowercased() != "controller" }
+            .filter { !$0.isEmpty && !hiddenTags.contains($0.lowercased()) }
             .map { token -> String in
                 switch token.lowercased() {
                 case "macos": return "macOS"
@@ -253,6 +259,7 @@ public struct FleetBridgeNodeItem: Codable, Equatable, Identifiable, Sendable {
                 default: return token
                 }
             }
+            .filter { seen.insert($0).inserted }
         return tokens.isEmpty ? nil : tokens.joined(separator: " · ")
     }
 }
@@ -426,6 +433,14 @@ public struct FleetBridgeDispatchItem: Codable, Equatable, Identifiable, Sendabl
             return "运行 Node 任务脚本"
         }
         return "执行远程命令"
+    }
+
+    public var remoteTargetHost: String? {
+        remoteTransport?.host
+    }
+
+    public var remoteTransportActionTitle: String? {
+        remoteTransport?.title
     }
 
     public var cleanedCommandPreview: String {
