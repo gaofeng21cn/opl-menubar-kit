@@ -7,6 +7,24 @@ public enum OPLMenuBarStyle {
     public static let sectionPadding: CGFloat = 16
     public static let statusDotSize: CGFloat = 7
     public static let appIconSize: CGFloat = 32
+
+    public static func canvasBaseColor(isDark: Bool) -> Color {
+        isDark
+            ? Color(red: 0.110, green: 0.118, blue: 0.142)
+            : Color(red: 0.953, green: 0.961, blue: 0.976)
+    }
+
+    public static func cardFillColor(isDark: Bool) -> Color {
+        isDark
+            ? Color(red: 0.165, green: 0.176, blue: 0.210)
+            : Color.white
+    }
+
+    public static func subRowFillColor(isDark: Bool) -> Color {
+        isDark
+            ? Color(red: 0.212, green: 0.226, blue: 0.266).opacity(0.66)
+            : Color(red: 0.963, green: 0.971, blue: 0.986)
+    }
 }
 
 public enum OPLWindowStyle {
@@ -149,6 +167,36 @@ public struct OPLMenuBarSymbolIcon: View {
     }
 }
 
+private struct OPLPopoverCanvasModifier: ViewModifier {
+    let accentTint: Color?
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        let isDark = colorScheme == .dark
+        let base = OPLMenuBarStyle.canvasBaseColor(isDark: isDark)
+        let glow = accentTint ?? (isDark ? Color.cyan : Color.blue)
+
+        content
+            .background {
+                ZStack {
+                    Rectangle()
+                        .fill(.thickMaterial)
+                    Rectangle()
+                        .fill(base.opacity(isDark ? 0.96 : 0.97))
+                    LinearGradient(
+                        colors: [
+                            glow.opacity(isDark ? 0.065 : 0.040),
+                            Color.clear,
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .center
+                    )
+                }
+                .ignoresSafeArea()
+            }
+    }
+}
+
 private struct OPLMenuBarCardModifier: ViewModifier {
     let tint: Color?
     let isHero: Bool
@@ -158,19 +206,20 @@ private struct OPLMenuBarCardModifier: ViewModifier {
     func body(content: Content) -> some View {
         let isDark = colorScheme == .dark
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let cardFill = OPLMenuBarStyle.cardFillColor(isDark: isDark)
 
         content
             .background {
                 if isHero {
                     let heroTint = tint ?? .accentColor
                     shape
-                        .fill(isDark ? Color.white.opacity(0.055) : Color.white.opacity(0.90))
+                        .fill(cardFill)
                         .overlay {
                             shape.fill(
                                 LinearGradient(
                                     colors: [
-                                        heroTint.opacity(isDark ? 0.16 : 0.11),
-                                        heroTint.opacity(isDark ? 0.04 : 0.02),
+                                        heroTint.opacity(isDark ? 0.15 : 0.075),
+                                        heroTint.opacity(isDark ? 0.035 : 0.015),
                                         Color.clear,
                                     ],
                                     startPoint: .topLeading,
@@ -179,24 +228,24 @@ private struct OPLMenuBarCardModifier: ViewModifier {
                             )
                         }
                         .shadow(
-                            color: Color.black.opacity(isDark ? 0.22 : 0.05),
+                            color: Color.black.opacity(isDark ? 0.24 : 0.045),
                             radius: isDark ? 8 : 6,
                             x: 0,
                             y: 2
                         )
                 } else {
                     shape
-                        .fill(isDark ? Color.white.opacity(0.052) : Color.white.opacity(0.84))
+                        .fill(cardFill)
                         .overlay {
                             if let tint {
-                                shape.fill(tint.opacity(isDark ? 0.06 : 0.04))
+                                shape.fill(tint.opacity(isDark ? 0.06 : 0.03))
                             }
                         }
                         .shadow(
-                            color: Color.black.opacity(isDark ? 0.14 : 0.03),
-                            radius: 3,
+                            color: Color.black.opacity(isDark ? 0.16 : 0.03),
+                            radius: isDark ? 4 : 4,
                             x: 0,
-                            y: 1
+                            y: 1.5
                         )
                 }
             }
@@ -206,9 +255,9 @@ private struct OPLMenuBarCardModifier: ViewModifier {
                     shape.strokeBorder(
                         LinearGradient(
                             colors: [
-                                heroTint.opacity(isDark ? 0.42 : 0.30),
-                                Color.white.opacity(isDark ? 0.12 : 0.65),
-                                heroTint.opacity(isDark ? 0.14 : 0.10),
+                                heroTint.opacity(isDark ? 0.42 : 0.28),
+                                isDark ? Color.white.opacity(0.12) : heroTint.opacity(0.10),
+                                isDark ? heroTint.opacity(0.14) : Color(red: 0.82, green: 0.86, blue: 0.92).opacity(0.75),
                             ],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
@@ -219,8 +268,10 @@ private struct OPLMenuBarCardModifier: ViewModifier {
                     shape.strokeBorder(
                         (tint != nil)
                             ? (tint ?? .accentColor).opacity(isDark ? 0.24 : 0.18)
-                            : Color.primary.opacity(isDark ? 0.095 : 0.065),
-                        lineWidth: 0.7
+                            : (isDark
+                                ? Color.white.opacity(0.085)
+                                : Color(red: 0.83, green: 0.86, blue: 0.92).opacity(0.85)),
+                        lineWidth: 0.75
                     )
                 }
             }
@@ -237,18 +288,14 @@ public extension View {
     }
 
     @ViewBuilder
-    func oplMenuBarSurface(width: CGFloat = OPLMenuBarStyle.defaultWidth) -> some View {
-        let sized = self
+    func oplMenuBarSurface(
+        width: CGFloat = OPLMenuBarStyle.defaultWidth,
+        accentTint: Color? = nil
+    ) -> some View {
+        self
             .frame(width: width)
             .fixedSize(horizontal: false, vertical: true)
-        if #available(macOS 26.0, *) {
-            // Let MenuBarExtra(.window) adopt macOS 26+ native Liquid Glass popover material.
-            sized
-        } else if #available(macOS 15.0, *) {
-            sized.containerBackground(.regularMaterial, for: .window)
-        } else {
-            sized.background(.regularMaterial)
-        }
+            .modifier(OPLPopoverCanvasModifier(accentTint: accentTint))
     }
 
     @ViewBuilder
@@ -464,7 +511,7 @@ public final class OPLPopoverSizingHostingController<Content: View>: NSHostingCo
     }
 }
 
-public struct OPLMenuBarCollapsibleSection<Content: View>: View {
+public struct OPLMenuBarCollapsibleSection<HeaderTrailing: View, Content: View>: View {
     public let title: String
     public let systemImage: String
     public let summary: String
@@ -473,6 +520,8 @@ public struct OPLMenuBarCollapsibleSection<Content: View>: View {
     public let cardStyle: Bool
     public let attentionOnlyDot: Bool
     @Binding public var isExpanded: Bool
+    private let hasHeaderTrailing: Bool
+    private let headerTrailing: HeaderTrailing
     private let content: Content
     @Environment(\.colorScheme) private var colorScheme
 
@@ -485,6 +534,7 @@ public struct OPLMenuBarCollapsibleSection<Content: View>: View {
         cardStyle: Bool = false,
         attentionOnlyDot: Bool = false,
         isExpanded: Binding<Bool>,
+        @ViewBuilder headerTrailing: () -> HeaderTrailing,
         @ViewBuilder content: () -> Content
     ) {
         self.title = title
@@ -495,6 +545,8 @@ public struct OPLMenuBarCollapsibleSection<Content: View>: View {
         self.cardStyle = cardStyle
         self.attentionOnlyDot = attentionOnlyDot
         self._isExpanded = isExpanded
+        self.hasHeaderTrailing = HeaderTrailing.self != EmptyView.self
+        self.headerTrailing = headerTrailing()
         self.content = content()
     }
 
@@ -506,88 +558,98 @@ public struct OPLMenuBarCollapsibleSection<Content: View>: View {
     }
 
     public var body: some View {
+        let isDark = colorScheme == .dark
         let inner = VStack(alignment: .leading, spacing: 0) {
-            Button {
-                if #available(macOS 14, *) {
-                    withAnimation(.snappy(duration: 0.16)) { isExpanded.toggle() }
-                } else {
-                    withAnimation(.easeOut(duration: 0.16)) { isExpanded.toggle() }
-                }
-            } label: {
-                HStack(spacing: 9) {
-                    if cardStyle {
-                        RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                            .fill(iconTint.opacity(colorScheme == .dark ? 0.18 : 0.13))
-                            .frame(width: 24, height: 24)
-                            .overlay {
-                                Image(systemName: systemImage)
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(iconTint)
-                            }
-                            .accessibilityHidden(true)
-
-                        Text(title)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
+            HStack(spacing: hasHeaderTrailing ? 6 : 0) {
+                Button {
+                    if #available(macOS 14, *) {
+                        withAnimation(.snappy(duration: 0.16)) { isExpanded.toggle() }
                     } else {
-                        Label(title, systemImage: systemImage)
-                            .font(.subheadline.weight(.semibold))
+                        withAnimation(.easeOut(duration: 0.16)) { isExpanded.toggle() }
                     }
-
-                    Spacer(minLength: 6)
-
-                    if shouldShowStatusDot, let statusColor {
-                        Circle()
-                            .fill(statusColor)
-                            .frame(
-                                width: OPLMenuBarStyle.statusDotSize,
-                                height: OPLMenuBarStyle.statusDotSize
-                            )
-                    }
-
-                    if !summary.isEmpty {
+                } label: {
+                    HStack(spacing: 9) {
                         if cardStyle {
-                            let isAlert = (statusColor == .orange || statusColor == .red)
-                            Text(summary)
-                                .font(.caption2.weight(.medium).monospacedDigit())
-                                .foregroundStyle(isAlert ? (statusColor ?? .secondary) : .secondary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2.5)
-                                .background(
-                                    (isAlert ? (statusColor ?? .orange).opacity(0.14) : Color.primary.opacity(colorScheme == .dark ? 0.075 : 0.055)),
-                                    in: Capsule()
-                                )
-                                .layoutPriority(1)
-                        } else {
-                            Text(summary)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .layoutPriority(1)
-                        }
-                    }
+                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                .fill(iconTint.opacity(isDark ? 0.18 : 0.12))
+                                .frame(width: 24, height: 24)
+                                .overlay {
+                                    Image(systemName: systemImage)
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(iconTint)
+                                }
+                                .accessibilityHidden(true)
 
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                            Text(title)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                        } else {
+                            Label(title, systemImage: systemImage)
+                                .font(.subheadline.weight(.semibold))
+                        }
+
+                        Spacer(minLength: 6)
+
+                        if shouldShowStatusDot, let statusColor {
+                            Circle()
+                                .fill(statusColor)
+                                .frame(
+                                    width: OPLMenuBarStyle.statusDotSize,
+                                    height: OPLMenuBarStyle.statusDotSize
+                                )
+                        }
+
+                        if !summary.isEmpty {
+                            if cardStyle {
+                                let isAlert = (statusColor == .orange || statusColor == .red)
+                                Text(summary)
+                                    .font(.caption2.weight(.medium).monospacedDigit())
+                                    .foregroundStyle(isAlert ? (statusColor ?? .secondary) : .secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .padding(.horizontal, 7.5)
+                                    .padding(.vertical, 2.5)
+                                    .background(
+                                        (isAlert
+                                            ? (statusColor ?? .orange).opacity(0.14)
+                                            : (isDark ? Color.white.opacity(0.075) : Color(red: 0.935, green: 0.946, blue: 0.968))),
+                                        in: Capsule()
+                                    )
+                                    .layoutPriority(1)
+                            } else {
+                                Text(summary)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .layoutPriority(1)
+                            }
+                        }
+
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    }
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityLabel(title)
+                .accessibilityValue(summary)
+                .accessibilityHint(isExpanded ? "收起\(title)" : "展开\(title)")
+
+                if hasHeaderTrailing {
+                    headerTrailing
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(title)
-            .accessibilityValue(summary)
-            .accessibilityHint(isExpanded ? "收起\(title)" : "展开\(title)")
 
             if isExpanded {
                 if cardStyle {
-                    Divider()
-                        .opacity(colorScheme == .dark ? 0.45 : 0.6)
+                    Rectangle()
+                        .fill(isDark ? Color.white.opacity(0.07) : Color(red: 0.88, green: 0.90, blue: 0.94))
+                        .frame(height: 0.75)
                         .padding(.top, 10)
                     content
                         .padding(.top, 10)
@@ -605,6 +667,33 @@ public struct OPLMenuBarCollapsibleSection<Content: View>: View {
         } else {
             inner
         }
+    }
+}
+
+public extension OPLMenuBarCollapsibleSection where HeaderTrailing == EmptyView {
+    init(
+        title: String,
+        systemImage: String,
+        summary: String,
+        statusColor: Color? = nil,
+        iconTint: Color = .accentColor,
+        cardStyle: Bool = false,
+        attentionOnlyDot: Bool = false,
+        isExpanded: Binding<Bool>,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.init(
+            title: title,
+            systemImage: systemImage,
+            summary: summary,
+            statusColor: statusColor,
+            iconTint: iconTint,
+            cardStyle: cardStyle,
+            attentionOnlyDot: attentionOnlyDot,
+            isExpanded: isExpanded,
+            headerTrailing: { EmptyView() },
+            content: content
+        )
     }
 }
 
@@ -640,6 +729,7 @@ public struct OPLMenuBarFooter<LeadingControls: View, MoreMenu: View>: View {
     private let hasMoreMenu: Bool
     private let leadingControls: LeadingControls
     private let moreMenu: MoreMenu
+    @Environment(\.colorScheme) private var colorScheme
 
     public init(
         updater: OPLAppUpdater,
@@ -661,7 +751,8 @@ public struct OPLMenuBarFooter<LeadingControls: View, MoreMenu: View>: View {
     }
 
     public var body: some View {
-        VStack(spacing: 9) {
+        let isDark = colorScheme == .dark
+        VStack(spacing: 8) {
             OPLMenuBarUpdateBanner(updater: updater)
 
             HStack(spacing: 8) {
@@ -675,8 +766,19 @@ public struct OPLMenuBarFooter<LeadingControls: View, MoreMenu: View>: View {
                     } label: {
                         Image(systemName: "gearshape")
                             .font(.system(size: 13, weight: .medium))
-                            .frame(width: 24, height: 24)
-                            .contentShape(Rectangle())
+                            .frame(width: 26, height: 26)
+                            .background(
+                                isDark ? Color.white.opacity(0.07) : Color.white,
+                                in: Circle()
+                            )
+                            .overlay {
+                                Circle()
+                                    .strokeBorder(
+                                        isDark ? Color.white.opacity(0.09) : Color(red: 0.84, green: 0.87, blue: 0.92),
+                                        lineWidth: 0.65
+                                    )
+                            }
+                            .contentShape(Circle())
                     }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
@@ -687,11 +789,22 @@ public struct OPLMenuBarFooter<LeadingControls: View, MoreMenu: View>: View {
 
                 Button(action: onQuit) {
                     Image(systemName: "power")
-                        .font(.system(size: 13, weight: .medium))
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
+                        .font(.system(size: 12.5, weight: .medium))
+                        .frame(width: 26, height: 26)
+                        .background(
+                            isDark ? Color.white.opacity(0.07) : Color.white,
+                            in: Circle()
+                        )
+                        .overlay {
+                            Circle()
+                                .strokeBorder(
+                                    isDark ? Color.white.opacity(0.09) : Color(red: 0.84, green: 0.87, blue: 0.92),
+                                    lineWidth: 0.65
+                                )
+                        }
+                        .contentShape(Circle())
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
                 .help("退出 \(appName)")
             }
@@ -726,7 +839,13 @@ public struct OPLMenuBarFooter<LeadingControls: View, MoreMenu: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.top, 10)
+        .padding(.bottom, 12)
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(isDark ? Color.white.opacity(0.07) : Color(red: 0.86, green: 0.88, blue: 0.93))
+                .frame(height: 0.75)
+        }
     }
 }
 
