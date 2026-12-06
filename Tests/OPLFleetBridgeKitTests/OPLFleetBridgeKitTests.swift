@@ -159,11 +159,11 @@ final class OPLFleetBridgeKitTests: XCTestCase {
                 FleetBridgeNodeItem(nodeId: "ws", displayName: "RTX 4090 工作站", liveState: .sleepingWakeable, hardwareSummary: "development · windows · wsl · gpu", wakeCapable: true, isLocal: false, priority: 850),
                 FleetBridgeNodeItem(nodeId: "mbp-i9", displayName: "Intel i9 MacBook Pro", liveState: .readyLan, hardwareSummary: "development · macos · intel", isLocal: false, priority: 700),
                 FleetBridgeNodeItem(nodeId: "nuc", displayName: "RTX 3090 NUC", liveState: .sleepingWakeable, hardwareSummary: "development · windows · wsl · gpu", wakeCapable: true, isLocal: false, priority: 550),
-                FleetBridgeNodeItem(nodeId: "mini", displayName: "M5 Pro Mac mini", liveState: .readyLan, hardwareSummary: "controller · development · macos · apple-silicon", isLocal: true, priority: 400),
-                FleetBridgeNodeItem(nodeId: "m4max", displayName: "M4 Max MacBook Pro", liveState: .readyTailscale, isLocal: false, priority: 350),
-                FleetBridgeNodeItem(nodeId: "imac", displayName: "Intel iMac", liveState: .offline, isLocal: false, priority: 200),
-                FleetBridgeNodeItem(nodeId: "m1max", displayName: "M1 Max MacBook Pro", liveState: .readyTailscale, isLocal: false, priority: 180),
-                FleetBridgeNodeItem(nodeId: "mba-m2", displayName: "M2 MacBook Air", liveState: .offline, isLocal: false, priority: 100)
+                FleetBridgeNodeItem(nodeId: "mini", displayName: "M5 Pro Mac mini", site: "home", liveState: .readyLan, hardwareSummary: "controller · development · macos · apple-silicon", isLocal: true, priority: 400),
+                FleetBridgeNodeItem(nodeId: "m4max", displayName: "M4 Max MacBook Pro", site: "portable", liveState: .readyTailscale, isLocal: false, priority: 350),
+                FleetBridgeNodeItem(nodeId: "imac", displayName: "Intel i9 iMac", site: "lab", liveState: .offline, isLocal: false, priority: 200),
+                FleetBridgeNodeItem(nodeId: "m1max", displayName: "M1 Max MacBook Pro", site: "lab", liveState: .readyTailscale, isLocal: false, priority: 180),
+                FleetBridgeNodeItem(nodeId: "mba-m2", displayName: "M2 MacBook Air", site: "portable", liveState: .offline, isLocal: false, priority: 100)
             ]
         )
 
@@ -171,10 +171,22 @@ final class OPLFleetBridgeKitTests: XCTestCase {
         XCTAssertEqual(payload.sortedInactiveNodes.map(\.nodeId), ["ws", "nuc", "imac", "mba-m2"])
         let mini = payload.sortedOnlineNodes.first
         XCTAssertEqual(mini?.isController, true)
+        XCTAssertEqual(mini?.isLocal, true)
+        XCTAssertEqual(mini?.humanSiteLabel, "家庭")
         XCTAssertEqual(mini?.humanHardwareSummary, "macOS · Apple Silicon")
         let mbpI9 = payload.sortedOnlineNodes.dropFirst().first
         XCTAssertEqual(mbpI9?.isController, false)
         XCTAssertEqual(mbpI9?.displayName, "Intel i9 MacBook Pro")
+        let imac = payload.sortedInactiveNodes.first(where: { $0.nodeId == "imac" })
+        XCTAssertEqual(imac?.displayName, "Intel i9 iMac")
+        XCTAssertEqual(imac?.humanSiteLabel, "实验室")
+
+        XCTAssertTrue(FleetBridgeNodeItem.isValidNodeId("gaofeng-imac"))
+        XCTAssertTrue(FleetBridgeNodeItem.isValidNodeId("mac_mini.01"))
+        XCTAssertFalse(FleetBridgeNodeItem.isValidNodeId(""))
+        XCTAssertFalse(FleetBridgeNodeItem.isValidNodeId("-bad-prefix"))
+        XCTAssertFalse(FleetBridgeNodeItem.isValidNodeId("UpperCaseNotCanonical"))
+        XCTAssertFalse(FleetBridgeNodeItem.isValidNodeId("192.168.1.10"))
     }
 
     func testDispatchVisualAnchorsAndProbeClassification() {
@@ -261,7 +273,8 @@ extension OPLFleetBridgeKitTests {
             ProviderFuelItem(providerId: "codex", displayName: "Codex", billingMode: .officialSubscription, tokensPerSecond: 2_300),
             ProviderFuelItem(providerId: "agy", displayName: "Antigravity", billingMode: .officialSubscription, tokensPerSecond: 4_000),
         ]
-        XCTAssertEqual(ProviderFuelItem.displayOrder(providers).map(\.providerId), ["agy", "codex", "gemini_app", "claude"])
+        // Active generating (`agy`, `codex`) come first, followed by active-session (`claude`), then idle (`gemini_app`).
+        XCTAssertEqual(ProviderFuelItem.displayOrder(providers).map(\.providerId), ["agy", "codex", "claude", "gemini_app"])
 
         let harnesses = [
             LinkHarnessItem(id: "claude", harnessIds: ["claude"], name: "Claude", online: false, isEnabled: false, isReadOnly: false, statusLabel: ""),
@@ -350,5 +363,68 @@ extension OPLFleetBridgeKitTests {
         callback = stopped
         try bus.writePreferences(FleetBridgePreferences())
         await fulfillment(of: [stopped], timeout: 0.12)
+    }
+
+    func testFuelPreferencesBackwardCompatibleDecodingAndRoundTrip() throws {
+        let legacyJSON = #"{"schema":"opl.fleet.bridge.preferences.v1","cooperationEnabled":false,"stripMode":"icon_only","updatedAt":"2026-12-06T01:00:00Z"}"#
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let legacy = try decoder.decode(FleetBridgePreferences.self, from: Data(legacyJSON.utf8))
+        XCTAssertFalse(legacy.cooperationEnabled)
+        XCTAssertEqual(legacy.stripMode, .iconOnly)
+        XCTAssertEqual(legacy.fuelSortMode, .activeFirst)
+        XCTAssertTrue(legacy.fuelAutoCollapseInactive)
+        XCTAssertTrue(legacy.fuelProviderOrder.isEmpty)
+        XCTAssertTrue(legacy.fuelProviderDisplayModes.isEmpty)
+
+        let bus = FleetBridgeBus(baseDirectoryURL: tempDir.appendingPathComponent("prefs-bridge"))
+        let custom = FleetBridgePreferences(
+            cooperationEnabled: true,
+            stripMode: .throughput,
+            fuelSortMode: .custom,
+            fuelAutoCollapseInactive: false,
+            fuelProviderOrder: ["gemini_app", "codex", "antigravity_cli", "antigravity"],
+            fuelProviderDisplayModes: ["claude": .hidden, "gemini_app": .expanded]
+        )
+        try bus.writePreferences(custom)
+        let loaded = bus.readPreferences()
+        XCTAssertEqual(loaded.fuelSortMode, .custom)
+        XCTAssertFalse(loaded.fuelAutoCollapseInactive)
+        XCTAssertEqual(loaded.fuelProviderOrder, ["gemini_app", "codex", "antigravity_cli", "antigravity"])
+        XCTAssertEqual(loaded.fuelProviderDisplayModes["claude"], .hidden)
+        XCTAssertEqual(loaded.fuelProviderDisplayModes["gemini_app"], .expanded)
+    }
+
+    func testProviderFuelItemOrderingAndLowQuotaAlert() {
+        let items = [
+            ProviderFuelItem(providerId: "claude", displayName: "Claude Code", billingMode: .oplGatewayAPIKey),
+            ProviderFuelItem(providerId: "antigravity_cli", displayName: "Antigravity CLI", billingMode: .oplGatewayAPIKey, tokensPerSecond: 120),
+            ProviderFuelItem(
+                providerId: "gemini_app",
+                displayName: "Gemini App",
+                billingMode: .officialSubscription,
+                primaryWindow: FuelWindowGauge(label: "5h 会话窗口", usedPercent: 98),
+                activeSessions: 4
+            ),
+            ProviderFuelItem(providerId: "codex", displayName: "Codex", billingMode: .oplGatewayAPIKey),
+            ProviderFuelItem(providerId: "antigravity", displayName: "Antigravity", billingMode: .officialSubscription),
+        ]
+
+        // ActiveFirst puts generating item (antigravity_cli) first, then activeSessions (gemini_app), then default rank (codex, antigravity, claude).
+        let activeSorted = ProviderFuelItem.displayOrder(items, preferences: FleetBridgePreferences())
+        XCTAssertEqual(activeSorted.map(\.providerId), ["antigravity_cli", "gemini_app", "codex", "antigravity", "claude"])
+
+        // Custom order hides claude and respects explicit user sequence even when another item is generating.
+        let customPrefs = FleetBridgePreferences(
+            fuelSortMode: .custom,
+            fuelProviderOrder: ["codex", "antigravity", "gemini_app", "antigravity_cli"],
+            fuelProviderDisplayModes: ["claude": .hidden]
+        )
+        let customSorted = ProviderFuelItem.displayOrder(items, preferences: customPrefs)
+        XCTAssertEqual(customSorted.map(\.providerId), ["codex", "antigravity", "gemini_app", "antigravity_cli"])
+        XCTAssertEqual(ProviderFuelItem.orderedForSettings(items, preferences: customPrefs).map(\.providerId), ["codex", "antigravity", "gemini_app", "antigravity_cli", "claude"])
+
+        XCTAssertTrue(try XCTUnwrap(items.first { $0.providerId == "gemini_app" }).hasLowQuotaAlert)
+        XCTAssertFalse(try XCTUnwrap(items.first { $0.providerId == "codex" }).hasLowQuotaAlert)
     }
 }

@@ -27,25 +27,71 @@ public enum FleetBridgeStripMode: String, Codable, CaseIterable, Identifiable, S
     }
 }
 
+public enum FleetBridgeFuelSortMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case activeFirst = "active_first"
+    case custom = "custom"
+
+    public var id: String { rawValue }
+
+    public var menuTitle: String {
+        switch self {
+        case .activeFirst: return "活跃置顶（默认）"
+        case .custom: return "固定自定义顺序"
+        }
+    }
+}
+
+public enum FleetBridgeFuelCardMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case auto = "auto"
+    case expanded = "expanded"
+    case collapsed = "collapsed"
+    case hidden = "hidden"
+
+    public var id: String { rawValue }
+
+    public var menuTitle: String {
+        switch self {
+        case .auto: return "自动（按活跃）"
+        case .expanded: return "常驻展开"
+        case .collapsed: return "始终折叠"
+        case .hidden: return "隐藏"
+        }
+    }
+}
+
 public struct FleetBridgePreferences: Codable, Equatable, Sendable {
     public var schema: String
     public var cooperationEnabled: Bool
     public var stripMode: FleetBridgeStripMode
+    public var fuelSortMode: FleetBridgeFuelSortMode
+    public var fuelAutoCollapseInactive: Bool
+    public var fuelProviderOrder: [String]
+    public var fuelProviderDisplayModes: [String: FleetBridgeFuelCardMode]
     public var updatedAt: Date
 
     public init(
         cooperationEnabled: Bool = true,
         stripMode: FleetBridgeStripMode = .throughput,
+        fuelSortMode: FleetBridgeFuelSortMode = .activeFirst,
+        fuelAutoCollapseInactive: Bool = true,
+        fuelProviderOrder: [String] = [],
+        fuelProviderDisplayModes: [String: FleetBridgeFuelCardMode] = [:],
         updatedAt: Date = Date()
     ) {
         self.schema = FleetBridgeSchema.preferences
         self.cooperationEnabled = cooperationEnabled
         self.stripMode = stripMode
+        self.fuelSortMode = fuelSortMode
+        self.fuelAutoCollapseInactive = fuelAutoCollapseInactive
+        self.fuelProviderOrder = fuelProviderOrder
+        self.fuelProviderDisplayModes = fuelProviderDisplayModes
         self.updatedAt = updatedAt
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schema, cooperationEnabled, stripMode, updatedAt
+        case schema, cooperationEnabled, stripMode
+        case fuelSortMode, fuelAutoCollapseInactive, fuelProviderOrder, fuelProviderDisplayModes
+        case updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -53,6 +99,10 @@ public struct FleetBridgePreferences: Codable, Equatable, Sendable {
         self.schema = try c.decodeIfPresent(String.self, forKey: .schema) ?? FleetBridgeSchema.preferences
         self.cooperationEnabled = try c.decodeIfPresent(Bool.self, forKey: .cooperationEnabled) ?? true
         self.stripMode = try c.decodeIfPresent(FleetBridgeStripMode.self, forKey: .stripMode) ?? .throughput
+        self.fuelSortMode = try c.decodeIfPresent(FleetBridgeFuelSortMode.self, forKey: .fuelSortMode) ?? .activeFirst
+        self.fuelAutoCollapseInactive = try c.decodeIfPresent(Bool.self, forKey: .fuelAutoCollapseInactive) ?? true
+        self.fuelProviderOrder = try c.decodeIfPresent([String].self, forKey: .fuelProviderOrder) ?? []
+        self.fuelProviderDisplayModes = try c.decodeIfPresent([String: FleetBridgeFuelCardMode].self, forKey: .fuelProviderDisplayModes) ?? [:]
         self.updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
     }
 }
@@ -94,9 +144,9 @@ public enum FleetBridgeSlotID: String, Codable, CaseIterable, Identifiable, Send
 }
 
 /// Canonical tab priority order:
-/// 1. `.fuel` ("本机与燃料" — local machine pulse + OPL Gateway + Dual-Track Fuel)
+/// 1. `.fuel` ("本机脉搏" — local machine pulse + OPL Gateway + Dual-Track Fuel)
 /// 2. `.link` ("手机远控" — OPL Fleet Link mobile pairing/harnesses + One Person Lab workbench)
-/// 3. `.fleet` ("多机舰队" — cross-machine Fleet nodes + task dispatch stream)
+/// 3. `.fleet` ("多机舰队" — cross-machine Fleet nodes + real-time task & agent dispatch stream)
 public enum FleetBridgeTab: String, Codable, CaseIterable, Identifiable, Sendable {
     case fuel = "fuel"
     case link = "link"
@@ -201,6 +251,18 @@ public struct FleetBridgeNodeItem: Codable, Equatable, Identifiable, Sendable {
         self.sleepCapable = sleepCapable
         self.isLocal = isLocal
         self.priority = priority
+    }
+
+    public static func isValidNodeId(_ candidate: String) -> Bool {
+        let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 63 else { return false }
+        guard trimmed.range(of: #"^[a-z0-9][a-z0-9._-]*$"#, options: .regularExpression) != nil else {
+            return false
+        }
+        if trimmed.range(of: #"^(?:\d{1,3}\.){3}\d{1,3}$"#, options: .regularExpression) != nil {
+            return false
+        }
+        return true
     }
 
     public var humanSiteLabel: String? {
@@ -333,6 +395,10 @@ public struct FleetBridgeDispatchItem: Codable, Equatable, Identifiable, Sendabl
         self.fallback = fallback
     }
 
+    public var isLocalAgentRunnerJob: Bool {
+        routeChannel == "agent_runner" || runId.hasPrefix("job_")
+    }
+
     public var carrierBadgeTitle: String {
         let raw = (originCarrier ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch raw {
@@ -341,6 +407,7 @@ public struct FleetBridgeDispatchItem: Codable, Equatable, Identifiable, Sendabl
         case "agy", "antigravity", "antigravity-cli", "antigravity-desktop": return "Antigravity"
         case "claude", "claude-code": return "Claude"
         case "dsh", "deepseek": return "DeepSeek"
+        case "repo-steward": return "Repo Steward"
         case "opl-app", "opl": return "OPL 工作台"
         case "mcp", "": return "本机助手"
         default: return originCarrier ?? "本机助手"
@@ -354,6 +421,7 @@ public struct FleetBridgeDispatchItem: Codable, Equatable, Identifiable, Sendabl
         case "gemini": return "sparkles"
         case "agy", "antigravity", "antigravity-cli", "antigravity-desktop": return "wand.and.stars"
         case "claude", "claude-code": return "bubble.left.and.text.bubble.right"
+        case "repo-steward": return "checkmark.shield"
         case "opl-app", "opl": return "macwindow"
         default: return "cpu"
         }
@@ -364,7 +432,7 @@ public struct FleetBridgeDispatchItem: Codable, Equatable, Identifiable, Sendabl
         guard let raw = originContext?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return nil
         }
-        if raw.hasPrefix("opl-remote-") || raw.hasPrefix("tmp.") || raw == "tmp" || raw == "workspace" {
+        if raw.hasPrefix("opl-remote-") || raw.hasPrefix("tmp.") || raw == "tmp" || raw == "workspace" || raw == "gaofeng" {
             return nil
         }
         return raw
@@ -375,6 +443,7 @@ public struct FleetBridgeDispatchItem: Codable, Equatable, Identifiable, Sendabl
             return nil
         }
         switch ch {
+        case "agent_runner": return "本机代理"
         case "local": return "本机直跑"
         case "lan": return "局域网"
         case "tailscale_or_ssh", "tailscale", "ssh": return "异地组网"
@@ -382,9 +451,13 @@ public struct FleetBridgeDispatchItem: Codable, Equatable, Identifiable, Sendabl
         }
     }
 
-    /// True if this record is a < 1.5s internal connectivity probe (e.g., `printf %s auto-host-ok`, `pwd`, `true`).
+    /// True ONLY for completed background probes/patrols; running tasks NEVER return true so active tasks are always visible.
     public var isRoutineConnectivityProbe: Bool {
-        guard status == .completed, !woken, (durationMs ?? 0) < 1500 else { return false }
+        guard status == .completed, !woken else { return false }
+        if (originCarrier ?? "").lowercased() == "repo-steward", (durationMs ?? 0) < 10_000 {
+            return true
+        }
+        guard (durationMs ?? 0) < 1500 else { return false }
         let cmd = commandSummary.trimmingCharacters(in: .whitespacesAndNewlines)
         if cmd == "pwd" || cmd == "true" || cmd == "uname -a" || cmd == "hostname" {
             return true
@@ -395,8 +468,29 @@ public struct FleetBridgeDispatchItem: Codable, Equatable, Identifiable, Sendabl
         return false
     }
 
-    /// Human-readable intent headline derived from raw CLI invocation so users immediately grasp what ran.
+    public func liveElapsedSeconds(now: Date = Date()) -> Int? {
+        let f1 = ISO8601DateFormatter()
+        f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let date = f1.date(from: startedAt) ?? ISO8601DateFormatter().date(from: startedAt)
+        guard let date else { return nil }
+        return max(0, Int(now.timeIntervalSince(date)))
+    }
+
+    /// Human-readable intent headline derived from raw CLI or Agent Runner prompt so users immediately grasp what is running.
     public var humanIntentTitle: String {
+        if isLocalAgentRunnerJob {
+            if (originCarrier ?? "").lowercased() == "repo-steward" {
+                return "GitHub 仓库自动巡检"
+            }
+            let firstLine = commandSummary
+                .components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty && !$0.hasPrefix("#") } ?? ""
+            if !firstLine.isEmpty {
+                return firstLine.count > 36 ? String(firstLine.prefix(35)) + "…" : firstLine
+            }
+            return "本地编码代理任务"
+        }
         if let transport = remoteTransport {
             return "\(transport.title) · \(transport.host)"
         }
@@ -417,8 +511,8 @@ public struct FleetBridgeDispatchItem: Codable, Equatable, Identifiable, Sendabl
         {
             return "构建编译工程"
         }
-        if cmd.contains("voxcpm") || cmd.contains("ffmpeg") || cmd.contains("remotion") || cmd.contains("render") {
-            return "执行音视频渲染任务"
+        if cmd.contains("blender") || cmd.contains("voxcpm") || cmd.contains("ffmpeg") || cmd.contains("remotion") || cmd.contains("render") {
+            return "执行三维/音视频渲染"
         }
         if cmd.contains("git status") || cmd.contains("git pull") || cmd.contains("git fetch") || cmd.contains("git diff") || cmd.contains("git rebase") {
             return "同步与检查代码仓库"
@@ -429,10 +523,10 @@ public struct FleetBridgeDispatchItem: Codable, Equatable, Identifiable, Sendabl
         if cmd.hasPrefix("python") || cmd.contains("python3 ") || cmd.contains("uv run") {
             return "运行 Python 任务脚本"
         }
-        if cmd.hasPrefix("node ") || cmd.hasPrefix("npx ") {
+        if cmd.hasPrefix("node ") || cmd.contains("npx ") {
             return "运行 Node 任务脚本"
         }
-        return "执行远程命令"
+        return "执行算力命令"
     }
 
     public var remoteTargetHost: String? {
@@ -444,7 +538,12 @@ public struct FleetBridgeDispatchItem: Codable, Equatable, Identifiable, Sendabl
     }
 
     public var cleanedCommandPreview: String {
-        remoteTransport?.preview ?? unwrappedCommand
+        if isLocalAgentRunnerJob {
+            return commandSummary
+                .replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return remoteTransport?.preview ?? unwrappedCommand
     }
 
     private var unwrappedCommand: String {
@@ -461,7 +560,6 @@ public struct FleetBridgeDispatchItem: Codable, Equatable, Identifiable, Sendabl
     }
 
     private var remoteTransport: (title: String, host: String, preview: String)? {
-        // Match shell words while retaining their spelling for display. This parser never executes the command.
         let command = unwrappedCommand
         let pattern = #"(?:[^\s'"\\]+|\\.|"[^"]*"|'[^']*')+"#
         guard let expression = try? NSRegularExpression(pattern: pattern) else { return nil }
@@ -590,7 +688,23 @@ public struct FleetHostSlotPayload: Codable, Equatable, Sendable {
     }
 
     public var totalActiveTasks: Int {
-        max(0, localRunningJobs) + max(0, remoteRunningJobs)
+        let runningRecords = recentDispatches.filter { $0.status.isRunning }.count
+        return max(runningRecords, max(0, localRunningJobs) + max(0, remoteRunningJobs))
+    }
+
+    public var activeBreakdownLabel: String {
+        let r = max(0, remoteRunningJobs)
+        let l = max(0, localRunningJobs)
+        if r > 0 && l > 0 {
+            return "算力 \(r) · 代理 \(l)"
+        }
+        if r > 0 {
+            return "远端算力中"
+        }
+        if l > 0 {
+            return "本机代理中"
+        }
+        return totalActiveTasks > 0 ? "运行中" : "当前空闲"
     }
 
     public var onlineNodeCount: Int {
@@ -773,24 +887,79 @@ public struct ProviderFuelItem: Codable, Equatable, Identifiable, Sendable {
     public var activeSessions: Int
     public var backupSubscriptionAvailable: Bool
 
-    var isActive: Bool { (tokensPerSecond ?? 0) > 0 || activeSessions > 0 }
+    public var isActive: Bool { (tokensPerSecond ?? 0) > 0.05 || activeSessions > 0 }
 
-    static func displayOrder(_ providers: [Self]) -> [Self] {
-        providers.sorted { lhs, rhs in
+    public var hasLowQuotaAlert: Bool {
+        if let p = primaryWindow, p.remainingPercent < 25 { return true }
+        if let s = secondaryWindow, s.remainingPercent < 25 { return true }
+        return false
+    }
+
+    public static func orderedForSettings(
+        _ providers: [Self],
+        preferences: FleetBridgePreferences
+    ) -> [Self] {
+        sortByBaseline(providers, customOrder: preferences.fuelProviderOrder)
+    }
+
+    public static func displayOrder(
+        _ providers: [Self],
+        preferences: FleetBridgePreferences
+    ) -> [Self] {
+        let visible = providers.filter {
+            preferences.fuelProviderDisplayModes[$0.providerId] != .hidden
+        }
+        if preferences.fuelSortMode == .custom {
+            return sortByBaseline(visible, customOrder: preferences.fuelProviderOrder)
+        }
+        return visible.sorted { lhs, rhs in
             let lhsRate = max(0, lhs.tokensPerSecond ?? 0)
             let rhsRate = max(0, rhs.tokensPerSecond ?? 0)
-            if lhsRate != rhsRate { return lhsRate > rhsRate }
-            return displayRank(lhs.providerId) < displayRank(rhs.providerId)
+            let lhsGenerating = lhsRate > 0.05
+            let rhsGenerating = rhsRate > 0.05
+            if lhsGenerating != rhsGenerating { return lhsGenerating }
+            if lhsGenerating && rhsGenerating && lhsRate != rhsRate { return lhsRate > rhsRate }
+            if lhs.activeSessions != rhs.activeSessions {
+                if (lhs.activeSessions > 0) != (rhs.activeSessions > 0) {
+                    return lhs.activeSessions > 0
+                }
+                if lhs.activeSessions > 0 && rhs.activeSessions > 0 {
+                    return lhs.activeSessions > rhs.activeSessions
+                }
+            }
+            return baselineRank(lhs.providerId, customOrder: preferences.fuelProviderOrder)
+                < baselineRank(rhs.providerId, customOrder: preferences.fuelProviderOrder)
         }
+    }
+
+    static func displayOrder(_ providers: [Self]) -> [Self] {
+        displayOrder(providers, preferences: FleetBridgePreferences())
+    }
+
+    private static func sortByBaseline(_ providers: [Self], customOrder: [String]) -> [Self] {
+        providers.sorted { lhs, rhs in
+            let lr = baselineRank(lhs.providerId, customOrder: customOrder)
+            let rr = baselineRank(rhs.providerId, customOrder: customOrder)
+            if lr != rr { return lr < rr }
+            return lhs.providerId < rhs.providerId
+        }
+    }
+
+    private static func baselineRank(_ id: String, customOrder: [String]) -> Int {
+        if let idx = customOrder.firstIndex(of: id) {
+            return idx
+        }
+        return customOrder.count + displayRank(id)
     }
 
     private static func displayRank(_ id: String) -> Int {
         switch id.lowercased() {
         case "codex": return 0
         case "antigravity", "agy": return 1
-        case "gemini_app", "gemini-app", "gemini": return 2
-        case "claude", "claude-code": return 3
-        default: return 4
+        case "antigravity_cli", "antigravity-cli", "agy-cli": return 2
+        case "gemini_app", "gemini-app", "gemini": return 3
+        case "claude", "claude-code": return 4
+        default: return 5
         }
     }
 
