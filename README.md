@@ -6,11 +6,21 @@
   </picture>
 </p>
 
-# opl-menubar-kit (`OPLMacMenuBarKit` + `OPLFleetBridgeKit`)
+<p align="center"><strong>English</strong> | <a href="./README.zh-CN.md">中文</a></p>
+
+<h1 align="center">opl-menubar-kit (<code>OPLMacMenuBarKit</code> + <code>OPLFleetBridgeKit</code>)</h1>
 
 SwiftPM package providing shared macOS UI and Sparkle 2 update primitives through `OPLMacMenuBarKit`. The v0.9.0 package also exports `OPLFleetBridgeKit` for standalone companions using the earlier multi-app menu bar integration.
 
 [OPL Fleet Bridge v1.0](https://github.com/gaofeng21cn/opl-fleet-bridge) consumes `OPLMacMenuBarKit` for its shared UI. The Bridge repository owns its fleet panels, node identity editor, built-in plugin lifecycle, and product update feed.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-menubar-kit-overview-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-menubar-kit-overview.png" />
+    <img src="assets/branding/opl-menubar-kit-overview.png" alt="OPL MenuBar Kit architecture overview" width="100%" />
+  </picture>
+</p>
 
 ## Products
 
