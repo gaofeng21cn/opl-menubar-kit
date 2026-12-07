@@ -1,8 +1,8 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-mac-menubar-kit-logo-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-mac-menubar-kit-logo.png" />
-    <img src="assets/branding/opl-mac-menubar-kit-logo.png" alt="opl-menubar-kit 标志" width="132" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-mac-menubar-kit-logo-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-mac-menubar-kit-logo.webp" />
+    <img src="assets/branding/opl-mac-menubar-kit-logo.webp" alt="opl-menubar-kit 标志" width="132" decoding="async" />
   </picture>
 </p>
 
@@ -16,9 +16,9 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-menubar-kit-overview-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-menubar-kit-overview.png" />
-    <img src="assets/branding/opl-menubar-kit-overview.png" alt="OPL MenuBar Kit 组件与更新架构总览" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-menubar-kit-overview-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-menubar-kit-overview.webp" />
+    <img src="assets/branding/opl-menubar-kit-overview.webp" alt="OPL MenuBar Kit 组件与更新架构总览" width="100%" decoding="async" loading="lazy" />
   </picture>
 </p>
 
