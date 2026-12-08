@@ -16,6 +16,8 @@
 
 所有通过 `Info.plist` (`SUFeedURL` + `SUPublicEDKey` + `SUEnableAutomaticChecks = true` + `SUAutomaticallyUpdate = false` + `SUScheduledCheckInterval = 21600`) 分发的 macOS 应用统一遵循以下行为：
 
+0. **本地化声明（防 `Sparkle.framework` 回退英文）**：所有嵌入 `Sparkle.framework` 的 macOS 应用必须在 `Info.plist` 中声明 `CFBundleDevelopmentRegion = zh-Hans`、`CFBundleLocalizations`（至少包含 `zh-Hans`、`zh_CN`、`zh-Hant`、`zh_TW`、`zh_HK`、`en`）以及 `CFBundleAllowMixedLocalizations = true`，确保中文系统下更新弹窗与提示文案一致显示简体中文。
+
 1. **检查时机**：
    - **定时检查**：每 6 小时自动后台检查一次。
    - **启动静默探测**：应用启动约 `20s` 后，若开启了自动检查且距离上次检查超过 `15m`，自动调用 `checkForUpdatesInBackground()`；无更新完全静默，不弹出系统提示框或抢占焦点。
