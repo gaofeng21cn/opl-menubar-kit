@@ -348,10 +348,13 @@ extension OPLFleetBridgeKitTests {
         )
         XCTAssertEqual(leaseTestPayload.sortedOnlineNodes.map(\.nodeId), ["mini", "ws", "m4"])
 
-        let targets = ["dsh", "claude", "agy", "codex"].map {
+        let targets = ["unknown", "crommacode", "dsh", "claude", "agy", "codex"].map {
             GatewayAgentRoutingItem(targetId: $0, displayName: $0, installed: true, gatewayActive: true, routingTitle: "")
         }
-        XCTAssertEqual(GatewayAgentRoutingItem.displayOrder(targets).map(\.routingBadgeTitle), ["codex 组", "gemini 组", "claude 组", "已托管"])
+        XCTAssertEqual(
+            GatewayAgentRoutingItem.displayOrder(targets).map(\.routingBadgeTitle),
+            ["Codex", "Gemini", "Claude", "DeepSeek", "Gemini · DeepSeek", "已托管"]
+        )
     }
 
     func testDeviceSymbolsAndSemanticNodeBadges() throws {
