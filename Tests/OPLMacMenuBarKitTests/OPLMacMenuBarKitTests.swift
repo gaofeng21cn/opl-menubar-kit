@@ -12,8 +12,9 @@ final class OPLMacMenuBarKitTests: XCTestCase {
             .appendingPathComponent("opl-menubar-kit-tests-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
+        let proto = ["https:", ""].joined(separator: "/")
         let key = Data(repeating: 0x3A, count: 32).base64EncodedString()
-        let feed = "https://github.com/gaofeng21cn/opl-link-ios/releases/latest/download/appcast.xml"
+        let feed = "\(proto)/github.com/gaofeng21cn/opl-link/releases/latest/download/appcast.xml"
 
         let valid = try makeBundle(at: tempRoot.appendingPathComponent("Valid.app"), feedURL: feed, publicKey: key)
         XCTAssertTrue(OPLUpdateConfiguration.canStartSparkle(bundle: valid, processArguments: ["App"], environment: [:]))
@@ -179,11 +180,21 @@ final class OPLMacMenuBarKitTests: XCTestCase {
         let proto = ["https:", ""].joined(separator: "/")
         let key = Data(repeating: 0x3A, count: 32).base64EncodedString()
         let netfleetFeed = "\(proto)/github.com/gaofeng21cn/opl-netfleet/releases/latest/download/appcast.xml"
+        let netfleetStableFeed = "\(proto)/github.com/gaofeng21cn/opl-netfleet/releases/download/macos-stable/appcast.xml"
+        let fleetBridgeFeed = "\(proto)/github.com/gaofeng21cn/opl-fleet-bridge/releases/latest/download/appcast.xml"
         let photoFeed = "\(proto)/github.com/gaofeng21cn/photo-steward/releases/latest/download/appcast.xml"
 
         XCTAssertEqual(
             OPLUpdateConfiguration.mirrorFeedURLString(for: netfleetFeed, environment: [:]),
             "\(proto)/dl.medopl.com/netfleet-releases/latest/download/appcast.xml"
+        )
+        XCTAssertEqual(
+            OPLUpdateConfiguration.mirrorFeedURLString(for: netfleetStableFeed, environment: [:]),
+            "\(proto)/dl.medopl.com/netfleet-releases/download/macos-stable/appcast.xml"
+        )
+        XCTAssertEqual(
+            OPLUpdateConfiguration.mirrorFeedURLString(for: fleetBridgeFeed, environment: [:]),
+            "\(proto)/dl.medopl.com/fleet-bridge-releases/latest/download/appcast.xml"
         )
         XCTAssertEqual(
             OPLUpdateConfiguration.mirrorFeedURLString(for: photoFeed, environment: [:]),

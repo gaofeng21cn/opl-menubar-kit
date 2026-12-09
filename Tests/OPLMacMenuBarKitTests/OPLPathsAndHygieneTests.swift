@@ -121,6 +121,22 @@ final class OPLPathsAndHygieneTests: XCTestCase {
             encoding: .utf8
         )
         XCTAssertEqual(resolvedViaLegacy, "machine-123")
+
+        let legacyBridge = home.appendingPathComponent("Library/Application Support/CodexModelManager", isDirectory: true)
+        try FileManager.default.createDirectory(at: legacyBridge, withIntermediateDirectories: true)
+        try Data(#"{"running":true}"#.utf8).write(to: legacyBridge.appendingPathComponent("gateway-state.json"))
+
+        let bridgeReceipt = try XCTUnwrap(
+            OPLPaths.adoptKnownLegacyDirectories(slug: "opl-fleet-bridge", homeDirectory: home, environment: [:])
+        )
+        XCTAssertTrue(bridgeReceipt.compatibilitySymlinkCreated)
+        let canonicalBridgeState = OPLPaths.configDir(slug: "opl-fleet-bridge", homeDirectory: home, environment: [:])
+            .appendingPathComponent("gateway-state.json")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: canonicalBridgeState.path))
+        XCTAssertEqual(
+            try String(contentsOf: legacyBridge.appendingPathComponent("gateway-state.json"), encoding: .utf8),
+            #"{"running":true}"#
+        )
     }
 
     func testLegacyHygieneSweepsStaleStagingAndUnlinksTestPreferencesPlist() throws {

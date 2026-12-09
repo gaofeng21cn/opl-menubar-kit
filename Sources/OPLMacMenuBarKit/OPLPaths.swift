@@ -51,9 +51,11 @@ public enum OPLPaths {
     /// Known legacy home-relative directories across OPL family tools prior to the 2026-12 unification.
     public static let familyLegacyAliases: [String: (kind: OPLDirectoryKind, relativePaths: [String], symlink: Bool)] = [
         "iphone-steward": (.data, ["Library/Application Support/iPhone App Steward"], false),
+        "opl-fleet-bridge": (.config, ["Library/Application Support/CodexModelManager"], true),
+        "opl-netfleet": (.data, ["Library/Application Support/OPL NetFleet"], true),
         "opl-photo-restore": (.data, ["Library/Application Support/agent-old-photo-workflow"], false),
-        "u60-pro-companion": (.data, ["Library/Application Support/u60-pro-enhanced"], false),
         "opl-session-vault": (.config, [".config/agent-session-vault"], true),
+        "u60-pro-companion": (.data, ["Library/Application Support/u60-pro-enhanced"], false),
     ]
 
     public static func sanitizeSlug(_ slug: String) -> String {
