@@ -171,6 +171,35 @@ final class OPLMacMenuBarKitTests: XCTestCase {
         XCTAssertEqual(OPLWindowStyle.statusDotSize, OPLMenuBarStyle.statusDotSize)
     }
 
+    func testMirrorFeedURLRoutingAndAutomaticFallback() throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("opl-menubar-mirror-tests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let proto = ["https:", ""].joined(separator: "/")
+        let key = Data(repeating: 0x3A, count: 32).base64EncodedString()
+        let netfleetFeed = "\(proto)/github.com/gaofeng21cn/opl-netfleet/releases/latest/download/appcast.xml"
+        let photoFeed = "\(proto)/github.com/gaofeng21cn/photo-steward/releases/latest/download/appcast.xml"
+
+        XCTAssertEqual(
+            OPLUpdateConfiguration.mirrorFeedURLString(for: netfleetFeed, environment: [:]),
+            "\(proto)/dl.medopl.com/netfleet-releases/latest/download/appcast.xml"
+        )
+        XCTAssertEqual(
+            OPLUpdateConfiguration.mirrorFeedURLString(for: photoFeed, environment: [:]),
+            "\(proto)/dl.medopl.com/photo-steward-releases/latest/download/appcast.xml"
+        )
+        XCTAssertNil(OPLUpdateConfiguration.mirrorFeedURLString(for: netfleetFeed, environment: ["OPL_DISABLE_MIRROR": "1"]))
+
+        let bundle = try makeBundle(at: tempRoot.appendingPathComponent("NetFleet.app"), feedURL: netfleetFeed, publicKey: key)
+        let updater = OPLAppUpdater(isConfigured: true, canCheckForUpdates: true, bundle: bundle)
+        XCTAssertEqual(updater.nextEffectiveFeedURLString(), "\(proto)/dl.medopl.com/netfleet-releases/latest/download/appcast.xml")
+
+        updater.recordFeedLoadError(NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut))
+        XCTAssertEqual(updater.nextEffectiveFeedURLString(), netfleetFeed)
+        XCTAssertEqual(updater.nextEffectiveFeedURLString(), "\(proto)/dl.medopl.com/netfleet-releases/latest/download/appcast.xml")
+    }
+
     private func makeBundle(at url: URL, feedURL: String?, publicKey: String?) throws -> Bundle {
         let contents = url.appendingPathComponent("Contents", isDirectory: true)
         try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)

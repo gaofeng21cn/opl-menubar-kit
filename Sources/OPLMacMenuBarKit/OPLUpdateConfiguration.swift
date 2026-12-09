@@ -9,6 +9,74 @@ public enum OPLUpdateConfiguration {
     public static let scheduledCheckIntervalSeconds = 6 * 60 * 60
     public static let defaultLaunchCheckDelaySeconds: TimeInterval = 20
     public static let defaultLaunchCheckMinimumInterval: TimeInterval = 15 * 60
+    public static let defaultMirrorOrigin = ["https:", "", "dl.medopl.com"].joined(separator: "/")
+
+    private static let githubReleaseRoutePrefixes: [(repoPrefix: String, mirrorPrefix: String)] = [
+        ("/gaofeng21cn/opl-netfleet/releases/", "/netfleet-releases/"),
+        ("/gaofeng21cn/photo-steward/releases/", "/photo-steward-releases/"),
+        ("/gaofeng21cn/opl-fleet-bridge/releases/", "/fleet-bridge-releases/"),
+        ("/gaofeng21cn/opl-link/releases/", "/link-releases/"),
+        ("/gaofeng21cn/one-person-lab-app/releases/", "/app-releases/"),
+    ]
+
+    public static func mirrorFeedURLString(
+        for canonicalFeedURLString: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String? {
+        if environment["OPL_DISABLE_MIRROR"] == "1" {
+            return nil
+        }
+        let rawOrigin = (environment["OPL_MIRROR_BASE_URL"]
+            ?? environment["OPL_DL_MIRROR_BASE_URL"]
+            ?? defaultMirrorOrigin)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var mirrorOrigin = rawOrigin
+        while mirrorOrigin.hasSuffix("/") {
+            mirrorOrigin.removeLast()
+        }
+        guard !mirrorOrigin.isEmpty,
+              let originURL = URL(string: mirrorOrigin),
+              originURL.scheme?.lowercased() == "https",
+              let originHost = originURL.host,
+              !originHost.isEmpty
+        else {
+            return nil
+        }
+
+        let trimmedFeed = canonicalFeedURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let feedURL = URL(string: trimmedFeed),
+              feedURL.scheme?.lowercased() == "https",
+              feedURL.host?.lowercased() == "github.com"
+        else {
+            return nil
+        }
+
+        let path = feedURL.path
+        for mapping in githubReleaseRoutePrefixes where path.hasPrefix(mapping.repoPrefix) {
+            let suffix = String(path.dropFirst(mapping.repoPrefix.count))
+            guard !suffix.isEmpty else { return nil }
+            return "\(mirrorOrigin)\(mapping.mirrorPrefix)\(suffix)"
+        }
+        return nil
+    }
+
+    public static func resolvedFeedURLString(
+        bundle: Bundle = .main,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        preferCanonicalFallback: Bool = false
+    ) -> String? {
+        guard let rawFeed = (bundle.object(forInfoDictionaryKey: feedURLKey) as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawFeed.isEmpty
+        else {
+            return nil
+        }
+        if !preferCanonicalFallback,
+           let mirrored = mirrorFeedURLString(for: rawFeed, environment: environment) {
+            return mirrored
+        }
+        return rawFeed
+    }
 
     public static func canStartSparkle(
         bundle: Bundle = .main,

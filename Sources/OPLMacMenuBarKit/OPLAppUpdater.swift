@@ -7,6 +7,7 @@ private final class UpdaterLifecycleResources: @unchecked Sendable {
     private let lock = NSLock()
     private var canCheckObservation: NSKeyValueObservation?
     private var launchCheckTask: Task<Void, Never>?
+    private var preferCanonicalFeedOnce = false
 
     func setObservation(_ observation: NSKeyValueObservation?) {
         lock.lock()
@@ -22,6 +23,20 @@ private final class UpdaterLifecycleResources: @unchecked Sendable {
         launchCheckTask = task
         lock.unlock()
         previous?.cancel()
+    }
+
+    func armCanonicalFeedFallback() {
+        lock.lock()
+        preferCanonicalFeedOnce = true
+        lock.unlock()
+    }
+
+    func consumeCanonicalFeedFallback() -> Bool {
+        lock.lock()
+        let armed = preferCanonicalFeedOnce
+        preferCanonicalFeedOnce = false
+        lock.unlock()
+        return armed
     }
 
     func cancelAll() {
@@ -52,9 +67,11 @@ public final class OPLAppUpdater: NSObject, ObservableObject {
     public var onStateChange: (@MainActor () -> Void)?
 
     public let automaticallyPresentScheduledUpdates: Bool
+    nonisolated public let canonicalFeedURLString: String?
+    nonisolated public let mirroredFeedURLString: String?
     private let bundle: Bundle
     private var updaterController: SPUStandardUpdaterController?
-    private let resources = UpdaterLifecycleResources()
+    nonisolated private let resources = UpdaterLifecycleResources()
     private var checkAction: (@MainActor () -> Void)?
     private var isSyncingAutomaticallyChecks = false
 
@@ -68,6 +85,19 @@ public final class OPLAppUpdater: NSObject, ObservableObject {
     ) {
         self.automaticallyPresentScheduledUpdates = automaticallyPresentScheduledUpdates
         self.bundle = bundle
+        self.canonicalFeedURLString = OPLUpdateConfiguration.resolvedFeedURLString(
+            bundle: bundle,
+            environment: environment,
+            preferCanonicalFallback: true
+        )
+        if let canonical = self.canonicalFeedURLString {
+            self.mirroredFeedURLString = OPLUpdateConfiguration.mirrorFeedURLString(
+                for: canonical,
+                environment: environment
+            )
+        } else {
+            self.mirroredFeedURLString = nil
+        }
         self.automaticallyChecksForUpdates = true
         super.init()
 
@@ -81,7 +111,7 @@ public final class OPLAppUpdater: NSObject, ObservableObject {
 
         let controller = SPUStandardUpdaterController(
             startingUpdater: startImmediately,
-            updaterDelegate: nil,
+            updaterDelegate: self,
             userDriverDelegate: self
         )
         self.updaterController = controller
@@ -139,10 +169,24 @@ public final class OPLAppUpdater: NSObject, ObservableObject {
         automaticallyChecksForUpdates: Bool = true,
         automaticallyPresentScheduledUpdates: Bool = false,
         bundle: Bundle = .main,
+        environment: [String: String] = [:],
         checkAction: (@MainActor () -> Void)? = nil
     ) {
         self.automaticallyPresentScheduledUpdates = automaticallyPresentScheduledUpdates
         self.bundle = bundle
+        self.canonicalFeedURLString = OPLUpdateConfiguration.resolvedFeedURLString(
+            bundle: bundle,
+            environment: environment,
+            preferCanonicalFallback: true
+        )
+        if let canonical = self.canonicalFeedURLString {
+            self.mirroredFeedURLString = OPLUpdateConfiguration.mirrorFeedURLString(
+                for: canonical,
+                environment: environment
+            )
+        } else {
+            self.mirroredFeedURLString = nil
+        }
         self.isConfigured = isConfigured
         self.canCheckForUpdates = canCheckForUpdates
         self.availableUpdateVersion = availableUpdateVersion
@@ -153,6 +197,22 @@ public final class OPLAppUpdater: NSObject, ObservableObject {
 
     deinit {
         resources.cancelAll()
+    }
+
+    nonisolated public func nextEffectiveFeedURLString() -> String? {
+        if let mirrored = mirroredFeedURLString, !resources.consumeCanonicalFeedFallback() {
+            return mirrored
+        }
+        return canonicalFeedURLString
+    }
+
+    nonisolated public func recordFeedLoadError(_ error: any Error) {
+        guard mirroredFeedURLString != nil else { return }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain
+            || (nsError.domain == SUSparkleErrorDomain && (2000...2099).contains(nsError.code)) {
+            resources.armCanonicalFeedFallback()
+        }
     }
 
     public var hasAvailableUpdate: Bool {
@@ -221,6 +281,16 @@ public final class OPLAppUpdater: NSObject, ObservableObject {
                 work(self)
             }
         }
+    }
+}
+
+extension OPLAppUpdater: SPUUpdaterDelegate {
+    nonisolated public func feedURLString(for updater: SPUUpdater) -> String? {
+        nextEffectiveFeedURLString()
+    }
+
+    nonisolated public func updater(_ updater: SPUUpdater, didAbortWithError error: any Error) {
+        recordFeedLoadError(error)
     }
 }
 
