@@ -103,6 +103,13 @@ public final class OPLAppUpdater: NSObject, ObservableObject {
         }
         resources.setObservation(observation)
 
+        if startImmediately {
+            let activeBundleURL = bundle.bundleURL
+            Task.detached(priority: .utility) {
+                _ = OPLLegacyHygiene.sweepStaleApplicationStaging(bundleURL: activeBundleURL)
+            }
+        }
+
         if startImmediately, let launchBackgroundCheckDelay, launchBackgroundCheckDelay >= 0 {
             let task = Task { @MainActor [weak self] in
                 let delayNs = UInt64((launchBackgroundCheckDelay * 1_000_000_000).rounded())
