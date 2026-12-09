@@ -13,7 +13,7 @@ final class OPLMacMenuBarKitTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
         let key = Data(repeating: 0x3A, count: 32).base64EncodedString()
-        let feed = "https://github.com/gaofeng21cn/opl-link/releases/latest/download/appcast.xml"
+        let feed = "https://github.com/gaofeng21cn/opl-link-ios/releases/latest/download/appcast.xml"
 
         let valid = try makeBundle(at: tempRoot.appendingPathComponent("Valid.app"), feedURL: feed, publicKey: key)
         XCTAssertTrue(OPLUpdateConfiguration.canStartSparkle(bundle: valid, processArguments: ["App"], environment: [:]))
