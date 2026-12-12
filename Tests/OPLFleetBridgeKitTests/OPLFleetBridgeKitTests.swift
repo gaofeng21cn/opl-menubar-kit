@@ -277,6 +277,87 @@ final class OPLFleetBridgeKitTests: XCTestCase {
         XCTAssertEqual(job.humanRouteChannelLabel, "异地组网")
     }
 
+    @MainActor
+    func testActionHandlerHoldsClaimAcrossSuspensionAndSuppressesRedelivery() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let owner = FleetBridgeBus(baseDirectoryURL: directory)
+        let competing = FleetBridgeBus(baseDirectoryURL: directory)
+        let original = FleetBridgeActionCommand(targetSlot: .link, action: "create_pairing")
+        try owner.enqueueAction(original)
+        var attempts = 0
+        let result = try await owner.processActions(for: .link) { action in
+            attempts += 1
+            XCTAssertEqual(action.id, original.id)
+            try competing.enqueueAction(original)
+            await Task.yield()
+            let rival = competing.consumeActions(for: .link, pidChecker: { _ in false }) { _ in
+                XCTFail("A second owner took an active command")
+            }
+            XCTAssertTrue(rival.isEmpty)
+        }
+        XCTAssertEqual(result, 1)
+        XCTAssertEqual(attempts, 1)
+        try owner.enqueueAction(original)
+        let replay = await competing.processActions(for: .link) { _ in XCTFail("Late duplicate executed") }
+        XCTAssertEqual(replay, 0)
+        XCTAssertFalse(owner.hasPendingActions(for: .link))
+    }
+
+    @MainActor
+    func testFailedActionPreservesUnprocessedCommandsAndDiscardsExpiredItems() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bus = FleetBridgeBus(baseDirectoryURL: directory)
+        for seconds in [120.0, 4.0, 1.0] {
+            try bus.enqueueAction(FleetBridgeActionCommand(
+                targetSlot: .gateway, action: "refresh", createdAt: Date().addingTimeInterval(-seconds)
+            ))
+        }
+        do {
+            try await bus.processActions(for: .gateway) { _ in
+                await Task.yield()
+                throw CancellationError()
+            }
+            XCTFail("A failed receiver must not acknowledge the command")
+        } catch is CancellationError {}
+        var processed = Set<String>()
+        let count = await bus.processActions(for: .gateway) { item in
+            processed.insert(item.id)
+        }
+        XCTAssertEqual(count, 2)
+        XCTAssertEqual(processed.count, 2)
+        XCTAssertFalse(bus.hasPendingActions(for: .gateway))
+    }
+
+    @MainActor
+    func testCancellationRestoresClaimAndPermanentRefusalDoesNotReplay() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bus = FleetBridgeBus(baseDirectoryURL: directory)
+        let command = FleetBridgeActionCommand(targetSlot: .gateway, action: "sign_in")
+        try bus.enqueueAction(command)
+        let cancelled = Task { @MainActor in
+            await bus.processActions(for: .gateway) { _ in
+                withUnsafeCurrentTask { task in task?.cancel() }
+                await Task.yield()
+            }
+        }
+        let count = await cancelled.value
+        XCTAssertEqual(count, 0)
+        XCTAssertTrue(bus.hasPendingActions(for: .gateway))
+        do {
+            try await bus.processActions(for: .gateway) { _ in
+                throw FleetBridgeBus.DeliveryError.rejected
+            }
+            XCTFail("Expected a refusal")
+        } catch FleetBridgeBus.DeliveryError.rejected {}
+        XCTAssertFalse(bus.hasPendingActions(for: .gateway))
+        try bus.enqueueAction(command)
+        let replay = await bus.processActions(for: .gateway) { _ in XCTFail("Repeated refused login") }
+        XCTAssertEqual(replay, 0)
+    }
+
     func testActionOutboxRoundTripAndDrain() throws {
         let bus = FleetBridgeBus(
             baseDirectoryURL: tempDir.appendingPathComponent("bridge", isDirectory: true),
