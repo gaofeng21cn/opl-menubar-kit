@@ -651,14 +651,14 @@ public struct FleetBridgeUnifiedPopover<ExtraDiagnostics: View>: View {
     }
 
     private func setPlugin(_ plugin: FleetBridgePluginID, enabled: Bool) {
-        var preferences = preferencesBus.readPreferences()
-        if enabled {
-            preferences.enabledPlugins.insert(plugin)
-        } else {
-            preferences.enabledPlugins.remove(plugin)
-        }
         do {
-            try preferencesBus.writePreferences(preferences)
+            let preferences = try preferencesBus.updatePreferences { prefs in
+                if enabled {
+                    prefs.enabledPlugins.insert(plugin)
+                } else {
+                    prefs.enabledPlugins.remove(plugin)
+                }
+            }
             preferencesError = nil
             onPluginsChanged?(preferences)
         } catch {
@@ -820,10 +820,14 @@ public struct FleetFuelPulseTabView: View {
     }
 
     private func updateFuelPreferences(_ mutate: (inout FleetBridgePreferences) -> Void) {
-        var next = preferencesBus.readPreferences()
-        mutate(&next)
-        ui.preferences = next
-        try? preferencesBus.writePreferences(next)
+        if let updated = try? preferencesBus.updatePreferences(mutate) {
+            ui.preferences = updated
+        } else {
+            var next = preferencesBus.readPreferences()
+            mutate(&next)
+            ui.preferences = next
+            try? preferencesBus.writePreferences(next)
+        }
     }
 
     @ViewBuilder

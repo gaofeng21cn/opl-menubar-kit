@@ -658,4 +658,49 @@ extension OPLFleetBridgeKitTests {
         XCTAssertEqual(wsl.platformStack, .windowsWSL)
         XCTAssertTrue(wsl.hoverDetailSummary.contains("WSL2 + Win 双轨"))
     }
+
+    func testConsumeActionsAtomicInflightRecoveryAndSerializedPreferencesUpdate() throws {
+        let bus = FleetBridgeBus(
+            baseDirectoryURL: tempDir.appendingPathComponent("bridge-sm048", isDirectory: true),
+            gatewayFallbackStateURL: tempDir.appendingPathComponent("missing.json")
+        )
+        let cmd = FleetBridgeActionCommand(
+            targetSlot: .host,
+            action: "wake_node",
+            arguments: ["node_id": "node-alpha"]
+        )
+        try bus.enqueueAction(cmd)
+
+        enum TestHandlerError: Error { case transientFailure }
+        XCTAssertThrowsError(try bus.consumeActions(for: .host, handler: { _ in
+            throw TestHandlerError.transientFailure
+        }))
+        // Failed handler rolls .inflight back to .json so the command is never lost.
+        XCTAssertTrue(bus.hasPendingActions(for: .host))
+
+        // Simulate a crashed consumer leaving an orphaned .inflight.<dead_pid>.<ms> entry.
+        let entries = try FileManager.default.contentsOfDirectory(at: bus.actionsDirectoryURL, includingPropertiesForKeys: nil)
+        let pendingURL = try XCTUnwrap(entries.first { $0.lastPathComponent.hasSuffix(".json") && !$0.lastPathComponent.hasPrefix(".") })
+        let deadInflight = bus.actionsDirectoryURL.appendingPathComponent(".\(pendingURL.lastPathComponent).inflight.999999.1000.deadbeef")
+        XCTAssertEqual(Darwin.rename(pendingURL.path, deadInflight.path), 0)
+
+        var executed: [String] = []
+        let drained = bus.consumeActions(for: .host, pidChecker: { _ in false }) { item in
+            executed.append(item.action)
+        }
+        XCTAssertEqual(drained.count, 1)
+        XCTAssertEqual(executed, ["wake_node"])
+        XCTAssertFalse(bus.hasPendingActions(for: .host))
+
+        // Concurrent updatePreferences calls serialize via .preferences.lock without lost updates.
+        DispatchQueue.concurrentPerform(iterations: 8) { idx in
+            _ = try? bus.updatePreferences { prefs in
+                prefs.fuelProviderDisplayModes["provider-\(idx)"] = .expanded
+            }
+        }
+        let finalPrefs = bus.readPreferences()
+        for idx in 0..<8 {
+            XCTAssertEqual(finalPrefs.fuelProviderDisplayModes["provider-\(idx)"], .expanded)
+        }
+    }
 }

@@ -183,5 +183,48 @@ final class OPLPathsAndHygieneTests: XCTestCase {
             .appendingPathComponent("Library/Preferences/\(suiteName).plist")
         XCTAssertFalse(FileManager.default.fileExists(atPath: realPrefsPlist.path))
     }
+
+    func testOPLPathsLegacyAdoptionDeduplicatesIdenticalCollisionsAndWithholdsReceiptOnConflict() throws {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("opl-conflict-tests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+
+        let legacyDir = home.appendingPathComponent("Library/Application Support/iPhone App Steward", isDirectory: true)
+        let canonicalDir = OPLPaths.dataDir(slug: "iphone-steward", homeDirectory: home, environment: [:])
+        try FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: canonicalDir, withIntermediateDirectories: true)
+
+        // Identical colliding file + divergent colliding file + unique legacy file
+        try Data("same-payload".utf8).write(to: legacyDir.appendingPathComponent("shared.json"))
+        try Data("same-payload".utf8).write(to: canonicalDir.appendingPathComponent("shared.json"))
+        try Data("legacy-divergent".utf8).write(to: legacyDir.appendingPathComponent("policy.json"))
+        try Data("canonical-divergent".utf8).write(to: canonicalDir.appendingPathComponent("policy.json"))
+        try Data("unique-legacy".utf8).write(to: legacyDir.appendingPathComponent("extra.json"))
+
+        let firstAttempt = try OPLPaths.adoptKnownLegacyDirectories(
+            slug: "iphone-steward",
+            homeDirectory: home,
+            environment: [:]
+        )
+        // Must NOT seal terminal receipt while divergent legacy file remains!
+        XCTAssertNil(firstAttempt)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: canonicalDir.appendingPathComponent(OPLPaths.receiptFileName).path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: canonicalDir.appendingPathComponent("migration-conflict.json").path))
+        // Identical duplicate was cleaned, unique file moved, divergent files both preserved
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyDir.appendingPathComponent("shared.json").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: canonicalDir.appendingPathComponent("extra.json").path))
+        XCTAssertEqual(try String(contentsOf: legacyDir.appendingPathComponent("policy.json"), encoding: .utf8), "legacy-divergent")
+        XCTAssertEqual(try String(contentsOf: canonicalDir.appendingPathComponent("policy.json"), encoding: .utf8), "canonical-divergent")
+
+        // Once conflict is resolved (aligned content), re-running drains legacy completely and seals terminal receipt.
+        try Data("canonical-divergent".utf8).write(to: legacyDir.appendingPathComponent("policy.json"))
+        let resolvedReceipt = try XCTUnwrap(
+            OPLPaths.adoptKnownLegacyDirectories(slug: "iphone-steward", homeDirectory: home, environment: [:])
+        )
+        XCTAssertEqual(resolvedReceipt.slug, "iphone-steward")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyDir.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: canonicalDir.appendingPathComponent("migration-conflict.json").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: canonicalDir.appendingPathComponent(OPLPaths.receiptFileName).path))
+    }
 }
 #endif

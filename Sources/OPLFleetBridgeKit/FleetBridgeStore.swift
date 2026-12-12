@@ -85,23 +85,77 @@ public struct FleetBridgeBus: Sendable {
         try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
     }
 
+    fileprivate func writeDataAtomically(_ data: Data, to targetURL: URL, permissions: mode_t = 0o600) throws {
+        let parent = targetURL.deletingLastPathComponent()
+        try ensurePrivateDirectory(parent)
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let tempURL = parent.appendingPathComponent(".\(targetURL.lastPathComponent).tmp.\(pid).\(UUID().uuidString)")
+        let fd = Darwin.open(tempURL.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, permissions)
+        guard fd >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        var closed = false
+        defer {
+            if !closed { _ = Darwin.close(fd) }
+            try? FileManager.default.removeItem(at: tempURL)
+        }
+        try data.withUnsafeBytes { rawBuffer in
+            guard let base = rawBuffer.baseAddress else { return }
+            var offset = 0
+            while offset < rawBuffer.count {
+                let written = Darwin.write(fd, base.advanced(by: offset), rawBuffer.count - offset)
+                if written < 0 {
+                    if errno == EINTR { continue }
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+                offset += written
+            }
+        }
+        _ = Darwin.fchmod(fd, permissions)
+        if Darwin.fcntl(fd, F_FULLFSYNC) == -1 {
+            _ = Darwin.fsync(fd)
+        }
+        closed = true
+        if Darwin.close(fd) != 0 {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        if Darwin.rename(tempURL.path, targetURL.path) != 0 {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        let dirFD = Darwin.open(parent.path, O_RDONLY | O_CLOEXEC)
+        if dirFD >= 0 {
+            _ = Darwin.fsync(dirFD)
+            _ = Darwin.close(dirFD)
+        }
+    }
+
+    fileprivate func withPreferencesLock<T>(_ body: () throws -> T) throws -> T {
+        try ensurePrivateDirectory(baseDirectoryURL)
+        let lockURL = baseDirectoryURL.appendingPathComponent(".preferences.lock")
+        let fd = Darwin.open(lockURL.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer {
+            _ = flock(fd, LOCK_UN)
+            _ = Darwin.close(fd)
+        }
+        while flock(fd, LOCK_EX) != 0 {
+            if errno == EINTR { continue }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        return try body()
+    }
+
     public func publishSlot(_ envelope: FleetBridgeSlotEnvelope) throws {
         try ensurePrivateDirectory(baseDirectoryURL)
         try ensurePrivateDirectory(slotsDirectoryURL)
         let targetURL = slotsDirectoryURL.appendingPathComponent("\(envelope.slotId.rawValue).json")
-        let tempURL = slotsDirectoryURL.appendingPathComponent(".\(envelope.slotId.rawValue).tmp.\(UUID().uuidString)")
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
         let data = try encoder.encode(envelope)
-        try data.write(to: tempURL)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tempURL.path)
-        if FileManager.default.fileExists(atPath: targetURL.path) {
-            _ = try FileManager.default.replaceItemAt(targetURL, withItemAt: tempURL)
-        } else {
-            try FileManager.default.moveItem(at: tempURL, to: targetURL)
-        }
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: targetURL.path)
+        try writeDataAtomically(data, to: targetURL)
     }
 
     public func removeSlot(_ slotId: FleetBridgeSlotID) {
@@ -109,7 +163,7 @@ public struct FleetBridgeBus: Sendable {
         try? FileManager.default.removeItem(at: targetURL)
     }
 
-    public func readPreferences() -> FleetBridgePreferences {
+    private func readPreferencesUnlocked() -> FleetBridgePreferences {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard let data = try? Data(contentsOf: preferencesFileURL),
@@ -119,23 +173,37 @@ public struct FleetBridgeBus: Sendable {
         return prefs
     }
 
-    public func writePreferences(_ prefs: FleetBridgePreferences) throws {
-        try ensurePrivateDirectory(baseDirectoryURL)
-        let tempURL = baseDirectoryURL.appendingPathComponent(".preferences.tmp.\(UUID().uuidString)")
+    private func writePreferencesUnlocked(_ prefs: FleetBridgePreferences) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
         var updated = prefs
         updated.updatedAt = Date()
         let data = try encoder.encode(updated)
-        try data.write(to: tempURL)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tempURL.path)
-        if FileManager.default.fileExists(atPath: preferencesFileURL.path) {
-            _ = try FileManager.default.replaceItemAt(preferencesFileURL, withItemAt: tempURL)
-        } else {
-            try FileManager.default.moveItem(at: tempURL, to: preferencesFileURL)
+        try writeDataAtomically(data, to: preferencesFileURL)
+    }
+
+    public func readPreferences() -> FleetBridgePreferences {
+        if let locked = try? withPreferencesLock({ readPreferencesUnlocked() }) {
+            return locked
         }
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: preferencesFileURL.path)
+        return readPreferencesUnlocked()
+    }
+
+    public func writePreferences(_ prefs: FleetBridgePreferences) throws {
+        try withPreferencesLock {
+            try writePreferencesUnlocked(prefs)
+        }
+    }
+
+    @discardableResult
+    public func updatePreferences(_ mutate: (inout FleetBridgePreferences) -> Void) throws -> FleetBridgePreferences {
+        try withPreferencesLock {
+            var current = readPreferencesUnlocked()
+            mutate(&current)
+            try writePreferencesUnlocked(current)
+            return readPreferencesUnlocked()
+        }
     }
 
     public func readActiveSlots(
@@ -329,21 +397,80 @@ public struct FleetBridgeBus: Sendable {
         try ensurePrivateDirectory(actionsDirectoryURL)
         let filename = "\(command.targetSlot.rawValue)-\(Int(command.createdAt.timeIntervalSince1970 * 1000))-\(command.id).json"
         let targetURL = actionsDirectoryURL.appendingPathComponent(filename)
-        let tempURL = actionsDirectoryURL.appendingPathComponent(".\(filename).tmp")
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         let data = try encoder.encode(command)
-        try data.write(to: tempURL)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tempURL.path)
-        try FileManager.default.moveItem(at: tempURL, to: targetURL)
+        try writeDataAtomically(data, to: targetURL)
     }
 
-    public func hasPendingActions(for slotId: FleetBridgeSlotID) -> Bool {
+    private func parseInflightEntryName(
+        _ name: String,
+        slotPrefix: String
+    ) -> (originalName: String, claimPID: Int32, claimedAtMs: Int64)? {
+        guard name.hasPrefix(".\(slotPrefix)"),
+              let markerRange = name.range(of: ".json.inflight.") else {
+            return nil
+        }
+        let originalName = String(name.dropFirst().prefix(upTo: markerRange.lowerBound)) + ".json"
+        let suffix = String(name[markerRange.upperBound...])
+        let parts = suffix.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count >= 2,
+              let pid = Int32(parts[0]),
+              let ts = Int64(parts[1]) else {
+            return nil
+        }
+        return (originalName, pid, ts)
+    }
+
+    private func recoverStaleInflightActions(
+        for slotId: FleetBridgeSlotID,
+        now: Date = Date(),
+        maxClaimAgeSeconds: TimeInterval = 30,
+        pidChecker: (Int32) -> Bool = FleetBridgeBus.isProcessAlive
+    ) {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(at: actionsDirectoryURL, includingPropertiesForKeys: nil) else {
+            return
+        }
+        let prefix = "\(slotId.rawValue)-"
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+        for url in entries {
+            let name = url.lastPathComponent
+            guard let parsed = parseInflightEntryName(name, slotPrefix: prefix) else { continue }
+            let claimAgeSec = Double(max(0, nowMs - parsed.claimedAtMs)) / 1000.0
+            if !pidChecker(parsed.claimPID) || claimAgeSec > maxClaimAgeSeconds {
+                let restoredURL = actionsDirectoryURL.appendingPathComponent(parsed.originalName)
+                _ = Darwin.rename(url.path, restoredURL.path)
+            }
+        }
+    }
+
+    public func hasPendingActions(
+        for slotId: FleetBridgeSlotID,
+        pidChecker: (Int32) -> Bool = FleetBridgeBus.isProcessAlive
+    ) -> Bool {
+        recoverStaleInflightActions(for: slotId, pidChecker: pidChecker)
         let names = try? FileManager.default.contentsOfDirectory(atPath: actionsDirectoryURL.path)
         return names?.contains { $0.hasPrefix("\(slotId.rawValue)-") && $0.hasSuffix(".json") } == true
     }
 
-    public func drainActions(for slotId: FleetBridgeSlotID, maxAgeSeconds: TimeInterval = 60) -> [FleetBridgeActionCommand] {
+    /// Atomically claims pending action files into `.inflight.<pid>.<ms>` state, executes `handler` if supplied,
+    /// and deletes the `.inflight` file ONLY after successful decode and handler completion.
+    /// If `handler` throws, the `.inflight` entry is atomically restored to `.json` so no command is lost.
+    @discardableResult
+    public func consumeActions(
+        for slotId: FleetBridgeSlotID,
+        maxAgeSeconds: TimeInterval = 60,
+        now: Date = Date(),
+        pidChecker: (Int32) -> Bool = FleetBridgeBus.isProcessAlive,
+        handler: ((FleetBridgeActionCommand) throws -> Void)? = nil
+    ) rethrows -> [FleetBridgeActionCommand] {
+        recoverStaleInflightActions(
+            for: slotId,
+            now: now,
+            maxClaimAgeSeconds: min(maxAgeSeconds, 30),
+            pidChecker: pidChecker
+        )
         let fm = FileManager.default
         guard let entries = try? fm.contentsOfDirectory(at: actionsDirectoryURL, includingPropertiesForKeys: nil) else {
             return []
@@ -351,23 +478,49 @@ public struct FleetBridgeBus: Sendable {
         let prefix = "\(slotId.rawValue)-"
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        let now = Date()
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        let claimMs = Int64(now.timeIntervalSince1970 * 1000)
         var commands: [FleetBridgeActionCommand] = []
 
         for url in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
             let name = url.lastPathComponent
             if name.hasPrefix(".") { continue }
             guard name.hasPrefix(prefix), name.hasSuffix(".json") else { continue }
-            let data = try? Data(contentsOf: url)
-            // Only the reader that removes the queue entry can execute it.
-            guard (try? fm.removeItem(at: url)) != nil else { continue }
-            if let data,
-               let cmd = try? decoder.decode(FleetBridgeActionCommand.self, from: data),
-               now.timeIntervalSince(cmd.createdAt) <= maxAgeSeconds {
-                commands.append(cmd)
+            let inflightURL = actionsDirectoryURL.appendingPathComponent(".\(name).inflight.\(myPID).\(claimMs).\(UUID().uuidString.prefix(8))")
+            // Atomic POSIX rename ensures exactly one consumer claims the queue file before reading.
+            guard Darwin.rename(url.path, inflightURL.path) == 0 else {
+                continue
             }
+            guard let data = try? Data(contentsOf: inflightURL) else {
+                // Transient read failure: restore queue entry rather than silently dropping it.
+                _ = Darwin.rename(inflightURL.path, url.path)
+                continue
+            }
+            guard let cmd = try? decoder.decode(FleetBridgeActionCommand.self, from: data) else {
+                // Unparseable payload cannot be recovered; remove dead poison file.
+                try? fm.removeItem(at: inflightURL)
+                continue
+            }
+            guard now.timeIntervalSince(cmd.createdAt) <= maxAgeSeconds else {
+                try? fm.removeItem(at: inflightURL)
+                continue
+            }
+            var completed = false
+            defer {
+                if !completed {
+                    _ = Darwin.rename(inflightURL.path, url.path)
+                }
+            }
+            try handler?(cmd)
+            completed = true
+            try? fm.removeItem(at: inflightURL)
+            commands.append(cmd)
         }
         return commands
+    }
+
+    public func drainActions(for slotId: FleetBridgeSlotID, maxAgeSeconds: TimeInterval = 60) -> [FleetBridgeActionCommand] {
+        consumeActions(for: slotId, maxAgeSeconds: maxAgeSeconds)
     }
 }
 

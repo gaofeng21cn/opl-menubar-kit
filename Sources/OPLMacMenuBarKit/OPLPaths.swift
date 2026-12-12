@@ -1,3 +1,5 @@
+import CryptoKit
+import Darwin
 import Foundation
 
 public enum OPLDirectoryKind: String, Codable, Sendable, CaseIterable {
@@ -272,83 +274,142 @@ public enum OPLPaths {
             environment: environment
         )
         let receiptURL = destination.appendingPathComponent(receiptFileName)
-        if fileManager.fileExists(atPath: receiptURL.path),
+        let conflictURL = destination.appendingPathComponent("migration-conflict.json")
+
+        let legacyCandidates: [URL] = legacyRelativePaths.compactMap { relative in
+            let trimmed = relative.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+            guard !trimmed.isEmpty else { return nil }
+            let url = homeDirectory.appendingPathComponent(trimmed, isDirectory: true)
+            guard url.standardizedFileURL.path != destination.standardizedFileURL.path else { return nil }
+            return url
+        }
+
+        let hasActiveLegacyDir = { () -> Bool in
+            legacyCandidates.contains { url in
+                legacyPathExistsWithoutFollowingLeafSymlink(url, fileManager: fileManager)
+                    && !isSymbolicLink(at: url, fileManager: fileManager)
+            }
+        }
+
+        if !hasActiveLegacyDir(),
+           fileManager.fileExists(atPath: receiptURL.path),
            let data = try? Data(contentsOf: receiptURL),
            let existing = try? JSONDecoder().decode(OPLMigrationReceipt.self, from: data)
         {
             return existing
         }
 
-        var migratedSources: [String] = []
-        var totalEntries = 0
-        var totalBytes: Int64 = 0
-        var symlinkCreated = false
-
-        for relative in legacyRelativePaths {
-            let trimmed = relative.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-            guard !trimmed.isEmpty else { continue }
-            let legacyURL = homeDirectory.appendingPathComponent(trimmed, isDirectory: true)
-            guard legacyPathExistsWithoutFollowingLeafSymlink(legacyURL, fileManager: fileManager) else {
-                continue
-            }
-            if isSymbolicLink(at: legacyURL, fileManager: fileManager) {
-                continue
-            }
-            guard legacyURL.standardizedFileURL.path != destination.standardizedFileURL.path else {
-                continue
-            }
-
-            let stats = measureDirectory(legacyURL, fileManager: fileManager)
-            try fileManager.createDirectory(
-                at: destination.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-
-            if !fileManager.fileExists(atPath: destination.path) {
-                try fileManager.moveItem(at: legacyURL, to: destination)
-            } else {
-                try mergeDirectoryContents(from: legacyURL, into: destination, fileManager: fileManager)
-                if ((try? fileManager.contentsOfDirectory(atPath: legacyURL.path)) ?? []).isEmpty {
-                    try? fileManager.removeItem(at: legacyURL)
-                }
-            }
-
-            if createCompatibilitySymlink, !legacyPathExistsWithoutFollowingLeafSymlink(legacyURL, fileManager: fileManager) {
-                try? fileManager.createSymbolicLink(at: legacyURL, withDestinationURL: destination)
-                symlinkCreated = symlinkCreated || isSymbolicLink(at: legacyURL, fileManager: fileManager)
-            }
-
-            migratedSources.append(legacyURL.path)
-            totalEntries += stats.entries
-            totalBytes += stats.bytes
-        }
-
-        guard !migratedSources.isEmpty else {
+        guard hasActiveLegacyDir() else {
             return nil
         }
 
-        if kind == .cache {
-            var target = destination
-            var resourceValues = URLResourceValues()
-            resourceValues.isExcludedFromBackup = true
-            try? target.setResourceValues(resourceValues)
-        }
-
-        let receipt = OPLMigrationReceipt(
-            slug: normalized,
-            kind: kind,
-            sourcePaths: migratedSources,
-            destinationPath: destination.path,
-            migratedEntries: totalEntries,
-            migratedBytes: totalBytes,
-            compatibilitySymlinkCreated: symlinkCreated,
-            adoptedAt: ISO8601DateFormatter().string(from: now)
+        try fileManager.createDirectory(
+            at: destination.deletingLastPathComponent(),
+            withIntermediateDirectories: true
         )
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        let payload = try encoder.encode(receipt)
-        try payload.write(to: receiptURL, options: .atomic)
-        return receipt
+        let lockURL = destination.deletingLastPathComponent()
+            .appendingPathComponent(".\(normalized)-\(kind.rawValue).migration.lock")
+        return try withMigrationLock(at: lockURL) {
+            if !hasActiveLegacyDir(),
+               fileManager.fileExists(atPath: receiptURL.path),
+               let data = try? Data(contentsOf: receiptURL),
+               let existing = try? JSONDecoder().decode(OPLMigrationReceipt.self, from: data)
+            {
+                return existing
+            }
+
+            var migratedSources: [String] = []
+            var totalEntries = 0
+            var totalBytes: Int64 = 0
+            var symlinkCreated = false
+            var conflictPaths: [String] = []
+
+            for legacyURL in legacyCandidates {
+                guard legacyPathExistsWithoutFollowingLeafSymlink(legacyURL, fileManager: fileManager),
+                      !isSymbolicLink(at: legacyURL, fileManager: fileManager)
+                else {
+                    continue
+                }
+
+                if !fileManager.fileExists(atPath: destination.path) {
+                    let stats = measureDirectory(legacyURL, fileManager: fileManager)
+                    try fileManager.moveItem(at: legacyURL, to: destination)
+                    totalEntries += stats.entries
+                    totalBytes += stats.bytes
+                } else {
+                    let merged = try mergeDirectoryContents(
+                        from: legacyURL,
+                        into: destination,
+                        fileManager: fileManager
+                    )
+                    totalEntries += merged.entries
+                    totalBytes += merged.bytes
+                    conflictPaths.append(contentsOf: merged.conflicts)
+                    pruneIgnorableMetadataIfOnlyRemainder(in: legacyURL, fileManager: fileManager)
+                    if ((try? fileManager.contentsOfDirectory(atPath: legacyURL.path)) ?? []).isEmpty {
+                        try? fileManager.removeItem(at: legacyURL)
+                    }
+                }
+
+                let legacyDrained = !legacyPathExistsWithoutFollowingLeafSymlink(legacyURL, fileManager: fileManager)
+                if createCompatibilitySymlink, legacyDrained {
+                    try? fileManager.createSymbolicLink(at: legacyURL, withDestinationURL: destination)
+                    symlinkCreated = symlinkCreated || isSymbolicLink(at: legacyURL, fileManager: fileManager)
+                }
+
+                migratedSources.append(legacyURL.path)
+            }
+
+            guard !migratedSources.isEmpty else {
+                return nil
+            }
+
+            if kind == .cache {
+                var target = destination
+                var resourceValues = URLResourceValues()
+                resourceValues.isExcludedFromBackup = true
+                try? target.setResourceValues(resourceValues)
+            }
+
+            if !conflictPaths.isEmpty || hasActiveLegacyDir() {
+                let diagnostic: [String: Any] = [
+                    "schemaVersion": 1,
+                    "slug": normalized,
+                    "kind": kind.rawValue,
+                    "status": "partial_conflict",
+                    "sourcePaths": migratedSources,
+                    "destinationPath": destination.path,
+                    "migratedEntries": totalEntries,
+                    "migratedBytes": totalBytes,
+                    "conflictPaths": conflictPaths,
+                    "recordedAt": ISO8601DateFormatter().string(from: now),
+                ]
+                if let diagData = try? JSONSerialization.data(
+                    withJSONObject: diagnostic,
+                    options: [.prettyPrinted, .sortedKeys]
+                ) {
+                    try? writeDataDurably(diagData, to: conflictURL)
+                }
+                return nil
+            }
+
+            try? fileManager.removeItem(at: conflictURL)
+            let receipt = OPLMigrationReceipt(
+                slug: normalized,
+                kind: kind,
+                sourcePaths: migratedSources,
+                destinationPath: destination.path,
+                migratedEntries: totalEntries,
+                migratedBytes: totalBytes,
+                compatibilitySymlinkCreated: symlinkCreated,
+                adoptedAt: ISO8601DateFormatter().string(from: now)
+            )
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            let payload = try encoder.encode(receipt)
+            try writeDataDurably(payload, to: receiptURL)
+            return receipt
+        }
     }
 
     /// Rotates and prunes old log files in `logsDir(slug:)` beyond `maxAgeDays` or `maxTotalBytes`.
@@ -430,6 +491,87 @@ public enum OPLPaths {
         return type == .typeSymbolicLink
     }
 
+    private static func isRegularFile(at url: URL, fileManager: FileManager) -> Bool {
+        guard let attrs = try? fileManager.attributesOfItem(atPath: url.path),
+              let type = attrs[.type] as? FileAttributeType
+        else {
+            return false
+        }
+        return type == .typeRegular
+    }
+
+    private static func sha256Hex(of url: URL) throws -> String {
+        let data = try Data(contentsOf: url)
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func withMigrationLock<T>(at lockURL: URL, _ body: () throws -> T) throws -> T {
+        let fd = Darwin.open(lockURL.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer {
+            _ = flock(fd, LOCK_UN)
+            _ = Darwin.close(fd)
+        }
+        while flock(fd, LOCK_EX) != 0 {
+            if errno == EINTR { continue }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        return try body()
+    }
+
+    private static func writeDataDurably(_ data: Data, to targetURL: URL) throws {
+        let parent = targetURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let tempURL = parent.appendingPathComponent(".\(targetURL.lastPathComponent).tmp.\(pid).\(UUID().uuidString)")
+        let fd = Darwin.open(tempURL.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard fd >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        var closed = false
+        defer {
+            if !closed { _ = Darwin.close(fd) }
+            try? FileManager.default.removeItem(at: tempURL)
+        }
+        try data.withUnsafeBytes { rawBuffer in
+            guard let base = rawBuffer.baseAddress else { return }
+            var offset = 0
+            while offset < rawBuffer.count {
+                let written = Darwin.write(fd, base.advanced(by: offset), rawBuffer.count - offset)
+                if written < 0 {
+                    if errno == EINTR { continue }
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+                offset += written
+            }
+        }
+        if Darwin.fcntl(fd, F_FULLFSYNC) == -1 {
+            _ = Darwin.fsync(fd)
+        }
+        closed = true
+        if Darwin.close(fd) != 0 {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        if Darwin.rename(tempURL.path, targetURL.path) != 0 {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        let dirFD = Darwin.open(parent.path, O_RDONLY | O_CLOEXEC)
+        if dirFD >= 0 {
+            _ = Darwin.fsync(dirFD)
+            _ = Darwin.close(dirFD)
+        }
+    }
+
+    private static func pruneIgnorableMetadataIfOnlyRemainder(in directory: URL, fileManager: FileManager) {
+        guard let children = try? fileManager.contentsOfDirectory(atPath: directory.path),
+              children == [".DS_Store"] else {
+            return
+        }
+        try? fileManager.removeItem(at: directory.appendingPathComponent(".DS_Store"))
+    }
+
     private static func legacyPathExistsWithoutFollowingLeafSymlink(
         _ url: URL,
         fileManager: FileManager
@@ -464,17 +606,37 @@ public enum OPLPaths {
         from source: URL,
         into destination: URL,
         fileManager: FileManager
-    ) throws {
+    ) throws -> (entries: Int, bytes: Int64, conflicts: [String]) {
         try fileManager.createDirectory(at: destination, withIntermediateDirectories: true)
         let children = try fileManager.contentsOfDirectory(
             at: source,
-            includingPropertiesForKeys: [.isDirectoryKey],
+            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .fileSizeKey],
             options: []
         )
+        var entries = 0
+        var bytes: Int64 = 0
+        var conflicts: [String] = []
+
         for child in children {
+            if child.lastPathComponent == ".DS_Store" {
+                try? fileManager.removeItem(at: child)
+                continue
+            }
             let target = destination.appendingPathComponent(child.lastPathComponent)
             if !legacyPathExistsWithoutFollowingLeafSymlink(target, fileManager: fileManager) {
+                let childIsDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                    && !isSymbolicLink(at: child, fileManager: fileManager)
+                let stats: (entries: Int, bytes: Int64)
+                if childIsDir {
+                    let sub = measureDirectory(child, fileManager: fileManager)
+                    stats = (1 + sub.entries, sub.bytes)
+                } else {
+                    let size = Int64((try? child.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+                    stats = (1, size)
+                }
                 try fileManager.moveItem(at: child, to: target)
+                entries += stats.entries
+                bytes += stats.bytes
                 continue
             }
             let srcIsDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
@@ -482,11 +644,29 @@ public enum OPLPaths {
             let dstIsDir = (try? target.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
                 && !isSymbolicLink(at: target, fileManager: fileManager)
             if srcIsDir && dstIsDir {
-                try mergeDirectoryContents(from: child, into: target, fileManager: fileManager)
+                let sub = try mergeDirectoryContents(from: child, into: target, fileManager: fileManager)
+                entries += sub.entries
+                bytes += sub.bytes
+                conflicts.append(contentsOf: sub.conflicts)
+                pruneIgnorableMetadataIfOnlyRemainder(in: child, fileManager: fileManager)
                 if ((try? fileManager.contentsOfDirectory(atPath: child.path)) ?? []).isEmpty {
                     try? fileManager.removeItem(at: child)
+                    entries += 1
                 }
+            } else if isRegularFile(at: child, fileManager: fileManager),
+                      isRegularFile(at: target, fileManager: fileManager),
+                      let srcHash = try? sha256Hex(of: child),
+                      let dstHash = try? sha256Hex(of: target),
+                      srcHash == dstHash
+            {
+                let size = Int64((try? child.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+                try fileManager.removeItem(at: child)
+                entries += 1
+                bytes += size
+            } else {
+                conflicts.append(child.path)
             }
         }
+        return (entries, bytes, conflicts)
     }
 }
