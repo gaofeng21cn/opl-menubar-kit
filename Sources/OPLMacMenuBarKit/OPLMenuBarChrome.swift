@@ -25,6 +25,10 @@ public enum OPLMenuBarStyle {
             ? Color(red: 0.212, green: 0.226, blue: 0.266).opacity(0.66)
             : Color(red: 0.963, green: 0.971, blue: 0.986)
     }
+
+    public static func specularHighlightColor(isDark: Bool) -> Color {
+        isDark ? Color.white.opacity(0.15) : Color.white.opacity(0.92)
+    }
 }
 
 public enum OPLWindowStyle {
@@ -265,13 +269,22 @@ private struct OPLMenuBarCardModifier: ViewModifier {
                         lineWidth: 0.9
                     )
                 } else {
+                    let baseStroke: Color = (tint != nil)
+                        ? (tint ?? .accentColor).opacity(isDark ? 0.26 : 0.20)
+                        : (isDark
+                            ? Color.white.opacity(0.09)
+                            : Color(red: 0.83, green: 0.86, blue: 0.92).opacity(0.88))
                     shape.strokeBorder(
-                        (tint != nil)
-                            ? (tint ?? .accentColor).opacity(isDark ? 0.24 : 0.18)
-                            : (isDark
-                                ? Color.white.opacity(0.085)
-                                : Color(red: 0.83, green: 0.86, blue: 0.92).opacity(0.85)),
-                        lineWidth: 0.75
+                        LinearGradient(
+                            colors: [
+                                (tint != nil) ? baseStroke : OPLMenuBarStyle.specularHighlightColor(isDark: isDark),
+                                baseStroke,
+                                baseStroke.opacity(isDark ? 0.72 : 0.92),
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.8
                     )
                 }
             }
