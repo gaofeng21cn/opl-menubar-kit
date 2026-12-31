@@ -1,13 +1,14 @@
 #if os(macOS)
 import AppKit
 import SwiftUI
-import XCTest
+import Testing
 
 @testable import OPLMacMenuBarKit
 
+@Suite("OPLMacMenuBarKit")
 @MainActor
-final class OPLMacMenuBarKitTests: XCTestCase {
-    func testUpdateConfigurationValidatesAppBundleAndInfoPlist() throws {
+struct OPLMacMenuBarKitTests {
+    @Test func updateConfigurationValidatesAppBundleAndInfoPlist() throws {
         let tempRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("opl-menubar-kit-tests-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempRoot) }
@@ -17,40 +18,40 @@ final class OPLMacMenuBarKitTests: XCTestCase {
         let feed = "\(proto)/github.com/gaofeng21cn/opl-link/releases/latest/download/appcast.xml"
 
         let valid = try makeBundle(at: tempRoot.appendingPathComponent("Valid.app"), feedURL: feed, publicKey: key)
-        XCTAssertTrue(OPLUpdateConfiguration.canStartSparkle(bundle: valid, processArguments: ["App"], environment: [:]))
-        XCTAssertFalse(OPLUpdateConfiguration.canStartSparkle(bundle: valid, processArguments: ["App", "--preview-window"], environment: [:]))
-        XCTAssertFalse(OPLUpdateConfiguration.canStartSparkle(bundle: valid, processArguments: ["App"], environment: ["XCTestConfigurationFilePath": "/tmp/x"]))
+        #expect(OPLUpdateConfiguration.canStartSparkle(bundle: valid, processArguments: ["App"], environment: [:]))
+        #expect(!OPLUpdateConfiguration.canStartSparkle(bundle: valid, processArguments: ["App", "--preview-window"], environment: [:]))
+        #expect(!OPLUpdateConfiguration.canStartSparkle(bundle: valid, processArguments: ["App"], environment: ["XCTestConfigurationFilePath": "/tmp/x"]))
 
         let bare = try makeBundle(at: tempRoot.appendingPathComponent("BareDir"), feedURL: feed, publicKey: key)
-        XCTAssertFalse(OPLUpdateConfiguration.canStartSparkle(bundle: bare, processArguments: ["App"], environment: [:]))
+        #expect(!OPLUpdateConfiguration.canStartSparkle(bundle: bare, processArguments: ["App"], environment: [:]))
 
         let http = try makeBundle(at: tempRoot.appendingPathComponent("Http.app"), feedURL: "http://example.com/appcast.xml", publicKey: key)
-        XCTAssertFalse(OPLUpdateConfiguration.canStartSparkle(bundle: http, processArguments: ["App"], environment: [:]))
+        #expect(!OPLUpdateConfiguration.canStartSparkle(bundle: http, processArguments: ["App"], environment: [:]))
 
         let noKey = try makeBundle(at: tempRoot.appendingPathComponent("NoKey.app"), feedURL: feed, publicKey: nil)
-        XCTAssertFalse(OPLUpdateConfiguration.canStartSparkle(bundle: noKey, processArguments: ["App"], environment: [:]))
+        #expect(!OPLUpdateConfiguration.canStartSparkle(bundle: noKey, processArguments: ["App"], environment: [:]))
 
-        XCTAssertEqual(OPLUpdateConfiguration.currentVersionLabel(bundle: valid, includeBuild: false), "v1.2.3")
-        XCTAssertEqual(OPLUpdateConfiguration.currentVersionLabel(bundle: valid, includeBuild: true), "v1.2.3 (9)")
+        #expect(OPLUpdateConfiguration.currentVersionLabel(bundle: valid, includeBuild: false) == "v1.2.3")
+        #expect(OPLUpdateConfiguration.currentVersionLabel(bundle: valid, includeBuild: true) == "v1.2.3 (9)")
     }
 
-    func testLaunchBackgroundCheckPolicy() {
+    @Test func launchBackgroundCheckPolicy() {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
-        XCTAssertFalse(OPLUpdateConfiguration.shouldPerformLaunchBackgroundCheck(automaticallyChecks: false, lastCheckDate: nil, now: now))
-        XCTAssertTrue(OPLUpdateConfiguration.shouldPerformLaunchBackgroundCheck(automaticallyChecks: true, lastCheckDate: nil, now: now))
-        XCTAssertFalse(OPLUpdateConfiguration.shouldPerformLaunchBackgroundCheck(
+        #expect(!OPLUpdateConfiguration.shouldPerformLaunchBackgroundCheck(automaticallyChecks: false, lastCheckDate: nil, now: now))
+        #expect(OPLUpdateConfiguration.shouldPerformLaunchBackgroundCheck(automaticallyChecks: true, lastCheckDate: nil, now: now))
+        #expect(!OPLUpdateConfiguration.shouldPerformLaunchBackgroundCheck(
             automaticallyChecks: true,
             lastCheckDate: now.addingTimeInterval(-300),
             now: now
         ))
-        XCTAssertTrue(OPLUpdateConfiguration.shouldPerformLaunchBackgroundCheck(
+        #expect(OPLUpdateConfiguration.shouldPerformLaunchBackgroundCheck(
             automaticallyChecks: true,
             lastCheckDate: now.addingTimeInterval(-1000),
             now: now
         ))
     }
 
-    func testUpdaterStateTooltipAndCallbacks() {
+    @Test func updaterStateTooltipAndCallbacks() {
         var invoked = 0
         var stateChanges = 0
         let updater = OPLAppUpdater(
@@ -62,27 +63,27 @@ final class OPLMacMenuBarKitTests: XCTestCase {
         }
         updater.onStateChange = { stateChanges += 1 }
 
-        XCTAssertTrue(updater.hasAvailableUpdate)
-        XCTAssertEqual(updater.availableUpdateDisplayLabel, "v0.2.2")
-        XCTAssertEqual(updater.tooltip(base: "OPL Link"), "OPL Link · 发现新版本 v0.2.2")
-        XCTAssertTrue(updater.supportsGentleScheduledUpdateReminders)
+        #expect(updater.hasAvailableUpdate)
+        #expect(updater.availableUpdateDisplayLabel == "v0.2.2")
+        #expect(updater.tooltip(base: "OPL Link") == "OPL Link · 发现新版本 v0.2.2")
+        #expect(updater.supportsGentleScheduledUpdateReminders)
 
         updater.checkForUpdates()
-        XCTAssertEqual(invoked, 1)
+        #expect(invoked == 1)
 
         updater.clearAvailableUpdate()
-        XCTAssertFalse(updater.hasAvailableUpdate)
-        XCTAssertEqual(updater.tooltip(base: "OPL Link"), "OPL Link")
-        XCTAssertGreaterThanOrEqual(stateChanges, 1)
+        #expect(!updater.hasAvailableUpdate)
+        #expect(updater.tooltip(base: "OPL Link") == "OPL Link")
+        #expect(stateChanges >= 1)
 
         updater.handleAvailableScheduledUpdate(version: "v0.3.0")
-        XCTAssertEqual(updater.availableUpdateDisplayLabel, "v0.3.0")
+        #expect(updater.availableUpdateDisplayLabel == "v0.3.0")
         updater.automaticallyChecksForUpdates = false
-        XCTAssertGreaterThanOrEqual(stateChanges, 3)
+        #expect(stateChanges >= 3)
 
         updater.handleScheduledUpdateNotice(version: "0.9.70", userInitiated: false, handleShowingUpdate: false)
-        XCTAssertEqual(updater.availableUpdateDisplayLabel, "v0.9.70")
-        XCTAssertEqual(invoked, 1)
+        #expect(updater.availableUpdateDisplayLabel == "v0.9.70")
+        #expect(invoked == 1)
 
         var presentedCount = 0
         let autoPresentUpdater = OPLAppUpdater(
@@ -92,34 +93,34 @@ final class OPLMacMenuBarKitTests: XCTestCase {
         ) {
             presentedCount += 1
         }
-        XCTAssertTrue(autoPresentUpdater.automaticallyPresentScheduledUpdates)
+        #expect(autoPresentUpdater.automaticallyPresentScheduledUpdates)
         autoPresentUpdater.handleScheduledUpdateNotice(version: "0.9.70", userInitiated: false, handleShowingUpdate: false)
-        XCTAssertEqual(autoPresentUpdater.availableUpdateDisplayLabel, "v0.9.70")
-        XCTAssertEqual(presentedCount, 1)
+        #expect(autoPresentUpdater.availableUpdateDisplayLabel == "v0.9.70")
+        #expect(presentedCount == 1)
 
         autoPresentUpdater.handleScheduledUpdateNotice(version: "0.9.71", userInitiated: true, handleShowingUpdate: false)
-        XCTAssertEqual(autoPresentUpdater.availableUpdateDisplayLabel, "v0.9.70")
-        XCTAssertEqual(presentedCount, 1)
+        #expect(autoPresentUpdater.availableUpdateDisplayLabel == "v0.9.70")
+        #expect(presentedCount == 1)
 
         autoPresentUpdater.handleScheduledUpdateNotice(version: "0.9.72", userInitiated: false, handleShowingUpdate: true)
-        XCTAssertEqual(autoPresentUpdater.availableUpdateDisplayLabel, "v0.9.72")
-        XCTAssertEqual(presentedCount, 1)
+        #expect(autoPresentUpdater.availableUpdateDisplayLabel == "v0.9.72")
+        #expect(presentedCount == 1)
     }
 
-    func testMenuBarBadgeAndChromeViewsRenderNonCollapsedLayout() {
+    @Test func menuBarBadgeAndChromeViewsRenderNonCollapsedLayout() {
         let dot = OPLMenuBarUpdateBadge.dotImage()
-        XCTAssertFalse(dot.isTemplate)
-        XCTAssertGreaterThan(dot.size.width, 0)
+        #expect(!dot.isTemplate)
+        #expect(dot.size.width > 0)
 
         let symbol = NSImage(systemSymbolName: "network", accessibilityDescription: nil) ?? NSImage(size: NSSize(width: 16, height: 16))
         symbol.isTemplate = true
         let unchanged = OPLMenuBarUpdateBadge.badgedImage(base: symbol, hasUpdate: false)
-        XCTAssertTrue(unchanged === symbol)
+        #expect(unchanged === symbol)
 
         let badged = OPLMenuBarUpdateBadge.badgedImage(base: symbol, hasUpdate: true)
-        XCTAssertFalse(badged === symbol)
-        XCTAssertFalse(badged.isTemplate)
-        XCTAssertGreaterThan(badged.size.width, symbol.size.width)
+        #expect(badged !== symbol)
+        #expect(!badged.isTemplate)
+        #expect(badged.size.width > symbol.size.width)
 
         let updater = OPLAppUpdater(isConfigured: true, canCheckForUpdates: true, availableUpdateVersion: "0.2.2")
         let view = VStack(spacing: 0) {
@@ -146,8 +147,8 @@ final class OPLMacMenuBarKitTests: XCTestCase {
 
         let hosting = NSHostingView(rootView: view)
         let size = hosting.fittingSize
-        XCTAssertGreaterThan(size.width, 300)
-        XCTAssertGreaterThan(size.height, 140)
+        #expect(size.width > 300)
+        #expect(size.height > 140)
 
         let menu = NSMenu()
         let target = NSObject()
@@ -157,8 +158,8 @@ final class OPLMacMenuBarKitTests: XCTestCase {
             target: target,
             action: #selector(NSObject.description)
         )
-        XCTAssertEqual(menu.items.count, 2)
-        XCTAssertTrue(menu.items[0].title.contains("v0.2.2"))
+        #expect(menu.items.count == 2)
+        #expect(menu.items[0].title.contains("v0.2.2"))
 
         let windowChromeSample = VStack(spacing: 0) {
             OPLWindowNoticeBanner(message: "上游模型白名单已更新", dotColor: .accentColor, onDismiss: {}) {
@@ -167,12 +168,12 @@ final class OPLMacMenuBarKitTests: XCTestCase {
             OPLStatusIndicator(title: "运行正常", color: .green)
         }
         let windowHost = NSHostingView(rootView: windowChromeSample)
-        XCTAssertGreaterThan(windowHost.fittingSize.width, 120)
-        XCTAssertGreaterThan(windowHost.fittingSize.height, 36)
-        XCTAssertEqual(OPLWindowStyle.statusDotSize, OPLMenuBarStyle.statusDotSize)
+        #expect(windowHost.fittingSize.width > 120)
+        #expect(windowHost.fittingSize.height > 36)
+        #expect(OPLWindowStyle.statusDotSize == OPLMenuBarStyle.statusDotSize)
     }
 
-    func testMirrorFeedURLRoutingAndAutomaticFallback() throws {
+    @Test func mirrorFeedURLRoutingAndAutomaticFallback() throws {
         let tempRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("opl-menubar-mirror-tests-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempRoot) }
@@ -184,31 +185,31 @@ final class OPLMacMenuBarKitTests: XCTestCase {
         let fleetBridgeFeed = "\(proto)/github.com/gaofeng21cn/opl-fleet-bridge/releases/latest/download/appcast.xml"
         let photoFeed = "\(proto)/github.com/gaofeng21cn/photo-steward/releases/latest/download/appcast.xml"
 
-        XCTAssertEqual(
-            OPLUpdateConfiguration.mirrorFeedURLString(for: netfleetFeed, environment: [:]),
+        #expect(
+            OPLUpdateConfiguration.mirrorFeedURLString(for: netfleetFeed, environment: [:]) ==
             "\(proto)/dl.medopl.com/netfleet-releases/latest/download/appcast.xml"
         )
-        XCTAssertEqual(
-            OPLUpdateConfiguration.mirrorFeedURLString(for: netfleetStableFeed, environment: [:]),
+        #expect(
+            OPLUpdateConfiguration.mirrorFeedURLString(for: netfleetStableFeed, environment: [:]) ==
             "\(proto)/dl.medopl.com/netfleet-releases/download/macos-stable/appcast.xml"
         )
-        XCTAssertEqual(
-            OPLUpdateConfiguration.mirrorFeedURLString(for: fleetBridgeFeed, environment: [:]),
+        #expect(
+            OPLUpdateConfiguration.mirrorFeedURLString(for: fleetBridgeFeed, environment: [:]) ==
             "\(proto)/dl.medopl.com/fleet-bridge-releases/latest/download/appcast.xml"
         )
-        XCTAssertEqual(
-            OPLUpdateConfiguration.mirrorFeedURLString(for: photoFeed, environment: [:]),
+        #expect(
+            OPLUpdateConfiguration.mirrorFeedURLString(for: photoFeed, environment: [:]) ==
             "\(proto)/dl.medopl.com/photo-steward-releases/latest/download/appcast.xml"
         )
-        XCTAssertNil(OPLUpdateConfiguration.mirrorFeedURLString(for: netfleetFeed, environment: ["OPL_DISABLE_MIRROR": "1"]))
+        #expect(OPLUpdateConfiguration.mirrorFeedURLString(for: netfleetFeed, environment: ["OPL_DISABLE_MIRROR": "1"]) == nil)
 
         let bundle = try makeBundle(at: tempRoot.appendingPathComponent("NetFleet.app"), feedURL: netfleetFeed, publicKey: key)
         let updater = OPLAppUpdater(isConfigured: true, canCheckForUpdates: true, bundle: bundle)
-        XCTAssertEqual(updater.nextEffectiveFeedURLString(), "\(proto)/dl.medopl.com/netfleet-releases/latest/download/appcast.xml")
+        #expect(updater.nextEffectiveFeedURLString() == "\(proto)/dl.medopl.com/netfleet-releases/latest/download/appcast.xml")
 
         updater.recordFeedLoadError(NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut))
-        XCTAssertEqual(updater.nextEffectiveFeedURLString(), netfleetFeed)
-        XCTAssertEqual(updater.nextEffectiveFeedURLString(), "\(proto)/dl.medopl.com/netfleet-releases/latest/download/appcast.xml")
+        #expect(updater.nextEffectiveFeedURLString() == netfleetFeed)
+        #expect(updater.nextEffectiveFeedURLString() == "\(proto)/dl.medopl.com/netfleet-releases/latest/download/appcast.xml")
     }
 
     private func makeBundle(at url: URL, feedURL: String?, publicKey: String?) throws -> Bundle {
@@ -225,7 +226,7 @@ final class OPLMacMenuBarKitTests: XCTestCase {
         if let publicKey { info[OPLUpdateConfiguration.publicEDKey] = publicKey }
         let data = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
         try data.write(to: contents.appendingPathComponent("Info.plist"))
-        return try XCTUnwrap(Bundle(url: url))
+        return try #require(Bundle(url: url))
     }
 }
 #endif
