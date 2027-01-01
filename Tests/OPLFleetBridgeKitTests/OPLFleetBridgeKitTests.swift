@@ -335,8 +335,9 @@ final class OPLFleetBridgeKitTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let bus = FleetBridgeBus(baseDirectoryURL: directory)
-        let first = FleetBridgeActionCommand(targetSlot: .gateway, action: "sign_in")
-        let second = FleetBridgeActionCommand(targetSlot: .gateway, action: "refresh")
+        let baseDate = Date()
+        let first = FleetBridgeActionCommand(targetSlot: .gateway, action: "sign_in", createdAt: baseDate.addingTimeInterval(-2))
+        let second = FleetBridgeActionCommand(targetSlot: .gateway, action: "refresh", createdAt: baseDate.addingTimeInterval(-1))
         try bus.enqueueAction(first)
         try bus.enqueueAction(second)
         let cancelled = Task { @MainActor in
