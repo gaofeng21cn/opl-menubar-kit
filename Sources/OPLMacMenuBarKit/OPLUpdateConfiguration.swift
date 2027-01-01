@@ -38,7 +38,12 @@ public enum OPLUpdateConfiguration {
               let originURL = URL(string: mirrorOrigin),
               originURL.scheme?.lowercased() == "https",
               let originHost = originURL.host,
-              !originHost.isEmpty
+              !originHost.isEmpty,
+              originURL.user == nil,
+              originURL.password == nil,
+              originURL.query == nil,
+              originURL.fragment == nil,
+              !hasDotDotPathSegment(originURL)
         else {
             return nil
         }
@@ -46,7 +51,12 @@ public enum OPLUpdateConfiguration {
         let trimmedFeed = canonicalFeedURLString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let feedURL = URL(string: trimmedFeed),
               feedURL.scheme?.lowercased() == "https",
-              feedURL.host?.lowercased() == "github.com"
+              feedURL.host?.lowercased() == "github.com",
+              feedURL.user == nil,
+              feedURL.password == nil,
+              feedURL.query == nil,
+              feedURL.fragment == nil,
+              !hasDotDotPathSegment(feedURL)
         else {
             return nil
         }
@@ -54,10 +64,25 @@ public enum OPLUpdateConfiguration {
         let path = feedURL.path
         for mapping in githubReleaseRoutePrefixes where path.hasPrefix(mapping.repoPrefix) {
             let suffix = String(path.dropFirst(mapping.repoPrefix.count))
-            guard !suffix.isEmpty else { return nil }
+            guard !suffix.isEmpty,
+                  !suffix.split(separator: "/").contains("..")
+            else { return nil }
             return "\(mirrorOrigin)\(mapping.mirrorPrefix)\(suffix)"
         }
         return nil
+    }
+
+    private static func hasDotDotPathSegment(_ url: URL) -> Bool {
+        if let components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            let rawSegments = components.percentEncodedPath.split(separator: "/")
+            for raw in rawSegments {
+                let decoded = raw.removingPercentEncoding ?? String(raw)
+                if decoded == ".." || decoded.contains("/") || decoded.contains("\\") {
+                    return true
+                }
+            }
+        }
+        return url.path.split(separator: "/").contains("..")
     }
 
     public static func resolvedFeedURLString(
@@ -95,15 +120,18 @@ public enum OPLUpdateConfiguration {
 
         guard let feedURLString = bundle.object(forInfoDictionaryKey: feedURLKey) as? String,
               let feedURL = URL(string: feedURLString),
-              feedURL.scheme == "https",
+              feedURL.scheme?.lowercased() == "https",
               let host = feedURL.host,
-              !host.isEmpty
+              !host.isEmpty,
+              feedURL.user == nil,
+              feedURL.password == nil
         else {
             return false
         }
 
         guard let publicKey = bundle.object(forInfoDictionaryKey: publicEDKey) as? String,
-              !publicKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              let decodedKey = Data(base64Encoded: publicKey.trimmingCharacters(in: .whitespacesAndNewlines)),
+              decodedKey.count == 32
         else {
             return false
         }

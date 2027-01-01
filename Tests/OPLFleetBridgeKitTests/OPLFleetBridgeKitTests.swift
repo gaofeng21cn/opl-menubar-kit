@@ -331,31 +331,85 @@ final class OPLFleetBridgeKitTests: XCTestCase {
     }
 
     @MainActor
-    func testCancellationRestoresClaimAndPermanentRefusalDoesNotReplay() async throws {
+    func testCancellationAfterCompletionAcknowledgesAndPermanentRefusalDoesNotReplay() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let bus = FleetBridgeBus(baseDirectoryURL: directory)
-        let command = FleetBridgeActionCommand(targetSlot: .gateway, action: "sign_in")
-        try bus.enqueueAction(command)
+        let baseDate = Date()
+        let first = FleetBridgeActionCommand(targetSlot: .gateway, action: "sign_in", createdAt: baseDate.addingTimeInterval(-2))
+        let second = FleetBridgeActionCommand(targetSlot: .gateway, action: "refresh", createdAt: baseDate.addingTimeInterval(-1))
+        try bus.enqueueAction(first)
+        try bus.enqueueAction(second)
         let cancelled = Task { @MainActor in
-            await bus.processActions(for: .gateway) { _ in
+            await bus.processActions(for: .gateway) { cmd in
+                XCTAssertEqual(cmd.id, first.id)
                 withUnsafeCurrentTask { task in task?.cancel() }
                 await Task.yield()
             }
         }
         let count = await cancelled.value
-        XCTAssertEqual(count, 0)
+        // Completed handler must be acknowledged (no double execution), while remaining queued items stay pending.
+        XCTAssertEqual(count, 1)
         XCTAssertTrue(bus.hasPendingActions(for: .gateway))
+        try bus.enqueueAction(first)
+        var seen: [String] = []
         do {
-            try await bus.processActions(for: .gateway) { _ in
+            try await bus.processActions(for: .gateway) { cmd in
+                seen.append(cmd.id)
                 throw FleetBridgeBus.DeliveryError.rejected
             }
             XCTFail("Expected a refusal")
         } catch FleetBridgeBus.DeliveryError.rejected {}
+        XCTAssertEqual(seen, [second.id])
         XCTAssertFalse(bus.hasPendingActions(for: .gateway))
-        try bus.enqueueAction(command)
+        try bus.enqueueAction(second)
         let replay = await bus.processActions(for: .gateway) { _ in XCTFail("Repeated refused login") }
         XCTAssertEqual(replay, 0)
+    }
+
+    func testFallbackGatewayQuotaNormalizationIsMonotonicWithoutThresholdCliff() throws {
+        let normalizeDefault = FleetBridgeBus.normalizeGatewayQuota(unit: nil)
+        let v10000 = try XCTUnwrap(normalizeDefault(10_000))
+        let v10001 = try XCTUnwrap(normalizeDefault(10_001))
+        XCTAssertLessThan(v10000, v10001)
+        XCTAssertEqual(v10000, 10_000.0 / 500_000.0, accuracy: 1e-12)
+        XCTAssertEqual(v10001, 10_001.0 / 500_000.0, accuracy: 1e-12)
+        XCTAssertNil(normalizeDefault(-1))
+        XCTAssertNil(normalizeDefault(.nan))
+
+        let gwURL = tempDir.appendingPathComponent("gw-quota.json")
+        let bus = FleetBridgeBus(
+            baseDirectoryURL: tempDir.appendingPathComponent("quota-bridge", isDirectory: true),
+            gatewayFallbackStateURL: gwURL
+        )
+        let payload: [String: Any] = [
+            "managedGroupKeys": [
+                "raw-default": [
+                    "status": "active",
+                    "maskedKey": "sk-***",
+                    "preservedAttributes": ["unlimited_quota": false, "remain_quota": 500_000, "used_quota": 10_000]
+                ],
+                "explicit-usd": [
+                    "status": "active",
+                    "maskedKey": "sk-***",
+                    "preservedAttributes": ["unlimited_quota": false, "quota_unit": "usd", "remain_quota": 12.5, "used_quota": 3.25]
+                ],
+                "explicit-usd-field": [
+                    "status": "active",
+                    "maskedKey": "sk-***",
+                    "preservedAttributes": ["unlimited_quota": false, "remain_quota": 999, "remain_quota_usd": 4.5, "used_quota_usd": 1.5]
+                ],
+            ]
+        ]
+        try JSONSerialization.data(withJSONObject: payload).write(to: gwURL)
+        let fallback = try XCTUnwrap(bus.readFallbackGatewayPayload())
+        let bySlug = Dictionary(uniqueKeysWithValues: fallback.groupQuotas.map { ($0.groupSlug, $0) })
+        XCTAssertEqual(try XCTUnwrap(bySlug["raw-default"]?.remainingQuotaUSD), 1.0, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(bySlug["raw-default"]?.usedQuotaUSD), 0.02, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(bySlug["explicit-usd"]?.remainingQuotaUSD), 12.5, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(bySlug["explicit-usd"]?.usedQuotaUSD), 3.25, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(bySlug["explicit-usd-field"]?.remainingQuotaUSD), 4.5, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(bySlug["explicit-usd-field"]?.usedQuotaUSD), 1.5, accuracy: 1e-9)
     }
 
     func testActionOutboxRoundTripAndDrain() throws {

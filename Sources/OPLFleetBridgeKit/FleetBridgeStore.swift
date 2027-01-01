@@ -264,6 +264,17 @@ public struct FleetBridgeBus: Sendable {
         return copy
     }
 
+    static func normalizeGatewayQuota(unit: String?) -> (Double?) -> Double? {
+        let normalizedUnit = unit?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return { val in
+            guard let val, val.isFinite, val >= 0 else { return nil }
+            if normalizedUnit == "usd" || normalizedUnit == "dollar" || normalizedUnit == "dollars" {
+                return val
+            }
+            return val / 500_000.0
+        }
+    }
+
     /// Reads sanitized `gateway-state.json` directly from disk when `OPL Gateway Companion` is not running,
     /// ensuring API-key balance & group quota linkage works with zero background process overhead.
     public func readFallbackGatewayPayload() -> FleetGatewaySlotPayload? {
@@ -299,10 +310,18 @@ public struct FleetBridgeBus: Sendable {
                     ?? (preserved?["remainQuota"] as? NSNumber)?.doubleValue
                 let usedRaw = (preserved?["used_quota"] as? NSNumber)?.doubleValue
                     ?? (preserved?["usedQuota"] as? NSNumber)?.doubleValue
-                // NewAPI/OneAPI stores quota in 1/500000 USD units when > 10000, or direct USD when decimal.
-                let normalizeQuota: (Double?) -> Double? = { val in
-                    guard let val, val >= 0 else { return nil }
-                    return val > 10_000 ? (val / 500_000.0) : val
+                let remainUsdExplicit = (preserved?["remain_quota_usd"] as? NSNumber)?.doubleValue
+                    ?? (preserved?["remainQuotaUSD"] as? NSNumber)?.doubleValue
+                let usedUsdExplicit = (preserved?["used_quota_usd"] as? NSNumber)?.doubleValue
+                    ?? (preserved?["usedQuotaUSD"] as? NSNumber)?.doubleValue
+                let quotaUnit = ((preserved?["quota_unit"] as? String) ?? (preserved?["quotaUnit"] as? String))?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased()
+                // Explicit unit only; default NewAPI/OneAPI quota unit is always 1/500,000 USD without threshold cliffs.
+                let normalizeQuota = Self.normalizeGatewayQuota(unit: quotaUnit)
+                let sanitizeUSD: (Double?) -> Double? = { val in
+                    guard let val, val.isFinite, val >= 0 else { return nil }
+                    return val
                 }
                 groupQuotas.append(
                     GatewayGroupQuotaItem(
@@ -310,8 +329,8 @@ public struct FleetBridgeBus: Sendable {
                         displayName: name,
                         status: status,
                         maskedKey: maskedKey,
-                        remainingQuotaUSD: unlimited ? nil : normalizeQuota(remainRaw),
-                        usedQuotaUSD: normalizeQuota(usedRaw),
+                        remainingQuotaUSD: unlimited ? nil : (sanitizeUSD(remainUsdExplicit) ?? normalizeQuota(remainRaw)),
+                        usedQuotaUSD: sanitizeUSD(usedUsdExplicit) ?? normalizeQuota(usedRaw),
                         unlimited: unlimited
                     )
                 )
