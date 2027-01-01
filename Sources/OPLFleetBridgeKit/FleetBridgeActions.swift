@@ -218,13 +218,11 @@ extension FleetBridgeBus {
                 }
                 throw error
             }
-            // A suspended operation can return normally after cancellation.
-            guard !Task.isCancelled else {
-                claim.restore()
-                break
-            }
+            // Side effect has returned normally: acknowledge completion unconditionally so
+            // cancellation after handler completion cannot cause duplicate execution.
             guard finish(claim, outcome: .accepted) else { break }
             count += 1
+            if Task.isCancelled { break }
         }
         return count
     }

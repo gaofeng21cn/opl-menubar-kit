@@ -31,6 +31,15 @@ struct OPLMacMenuBarKitTests {
         let noKey = try makeBundle(at: tempRoot.appendingPathComponent("NoKey.app"), feedURL: feed, publicKey: nil)
         #expect(!OPLUpdateConfiguration.canStartSparkle(bundle: noKey, processArguments: ["App"], environment: [:]))
 
+        let badKey = try makeBundle(at: tempRoot.appendingPathComponent("BadKey.app"), feedURL: feed, publicKey: "not-a-valid-ed25519-key")
+        #expect(!OPLUpdateConfiguration.canStartSparkle(bundle: badKey, processArguments: ["App"], environment: [:]))
+
+        let shortKey = try makeBundle(at: tempRoot.appendingPathComponent("ShortKey.app"), feedURL: feed, publicKey: Data(repeating: 1, count: 16).base64EncodedString())
+        #expect(!OPLUpdateConfiguration.canStartSparkle(bundle: shortKey, processArguments: ["App"], environment: [:]))
+
+        let userInfoFeed = try makeBundle(at: tempRoot.appendingPathComponent("UserInfo.app"), feedURL: "\(proto)/user:pass@example.com/appcast.xml", publicKey: key)
+        #expect(!OPLUpdateConfiguration.canStartSparkle(bundle: userInfoFeed, processArguments: ["App"], environment: [:]))
+
         #expect(OPLUpdateConfiguration.currentVersionLabel(bundle: valid, includeBuild: false) == "v1.2.3")
         #expect(OPLUpdateConfiguration.currentVersionLabel(bundle: valid, includeBuild: true) == "v1.2.3 (9)")
     }
@@ -202,6 +211,14 @@ struct OPLMacMenuBarKitTests {
             "\(proto)/dl.medopl.com/photo-steward-releases/latest/download/appcast.xml"
         )
         #expect(OPLUpdateConfiguration.mirrorFeedURLString(for: netfleetFeed, environment: ["OPL_DISABLE_MIRROR": "1"]) == nil)
+        #expect(OPLUpdateConfiguration.mirrorFeedURLString(for: netfleetFeed, environment: ["OPL_MIRROR_BASE_URL": "\(proto)/user@dl.medopl.com"]) == nil)
+        #expect(OPLUpdateConfiguration.mirrorFeedURLString(for: netfleetFeed, environment: ["OPL_MIRROR_BASE_URL": "\(proto)/dl.medopl.com?x=1"]) == nil)
+        #expect(OPLUpdateConfiguration.mirrorFeedURLString(for: netfleetFeed, environment: ["OPL_MIRROR_BASE_URL": "\(proto)/dl.medopl.com#frag"]) == nil)
+        #expect(OPLUpdateConfiguration.mirrorFeedURLString(for: netfleetFeed, environment: ["OPL_MIRROR_BASE_URL": "\(proto)/dl.medopl.com/a/../b"]) == nil)
+        #expect(OPLUpdateConfiguration.mirrorFeedURLString(for: "\(proto)/github.com/gaofeng21cn/opl-netfleet/releases/latest/download/../appcast.xml", environment: [:]) == nil)
+        #expect(OPLUpdateConfiguration.mirrorFeedURLString(for: "\(proto)/github.com/gaofeng21cn/opl-netfleet/releases/latest/download/%2e%2e/appcast.xml", environment: [:]) == nil)
+        #expect(OPLUpdateConfiguration.mirrorFeedURLString(for: "\(proto)/github.com/gaofeng21cn/opl-netfleet/releases/latest/download/appcast.xml?token=1", environment: [:]) == nil)
+        #expect(OPLUpdateConfiguration.mirrorFeedURLString(for: "\(proto)/u@github.com/gaofeng21cn/opl-netfleet/releases/latest/download/appcast.xml", environment: [:]) == nil)
 
         let bundle = try makeBundle(at: tempRoot.appendingPathComponent("NetFleet.app"), feedURL: netfleetFeed, publicKey: key)
         let updater = OPLAppUpdater(isConfigured: true, canCheckForUpdates: true, bundle: bundle)
